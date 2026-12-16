@@ -397,6 +397,15 @@ func (s *DocumentRepository) CreateTeam(ctx context.Context, t TeamDoc) error {
 	if len(t.Bots) > 0 {
 		document["bots"] = t.Bots
 	}
+	if len(t.ExternalBots) > 0 {
+		document["externalBots"] = externalBotDocuments(t.ExternalBots)
+	}
+	if len(t.ExternalBotRemovals) > 0 {
+		document["externalBotRemovals"] = externalBotRemovalDocuments(t.ExternalBotRemovals)
+	}
+	if len(t.ExternalBotAdditions) > 0 {
+		document["externalBotAdditions"] = externalBotAdditionDocuments(t.ExternalBotAdditions)
+	}
 	if len(t.GroupChatIDs) > 0 {
 		document["groupChatIds"] = t.GroupChatIDs
 	}

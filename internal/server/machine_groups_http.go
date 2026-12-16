@@ -143,8 +143,8 @@ func readMachineGroupBody(r *http.Request) machineGroupBody {
 
 // resolveOptedInBots maps each requested appId to its owner: the bot must be
 // referenced by team.bots on a machine of a current member that still runs
-// it. RETIRED / unregistered machines and departed owners are orphan
-// references and skipped.
+// it, or be an active external bot of the team. RETIRED / unregistered
+// machines and departed owners are orphan references and skipped.
 func resolveOptedInBots(team store.TeamDoc, appIDs []string, docByID map[string]store.MachineDoc) map[string]string {
 	ownerByApp := make(map[string]string)
 	for _, ref := range team.Bots {
@@ -162,6 +162,19 @@ func resolveOptedInBots(team store.TeamDoc, appIDs []string, docByID map[string]
 			continue
 		}
 		ownerByApp[ref.AppID] = doc.UnionID
+	}
+	// External bots: the owner pulled in with the bot is the member who
+	// registered it (ActiveExternalBots already drops departed registrants
+	// and appIds a member machine runs).
+	memberMachines := make([]store.MachineDoc, 0, len(docByID))
+	for _, doc := range docByID {
+		memberMachines = append(memberMachines, doc)
+	}
+	for _, bot := range team.ActiveExternalBots(memberMachines) {
+		if _, done := ownerByApp[bot.AppID]; done || !slices.Contains(appIDs, bot.AppID) {
+			continue
+		}
+		ownerByApp[bot.AppID] = bot.RegisteredBy
 	}
 	return ownerByApp
 }
@@ -330,19 +343,24 @@ func (a *Apex) createMachineGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.ChatID != "" {
 		teamID, chatID := gate.team.ID, result.ChatID
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := a.Repository.AddTeamGroupChat(ctx, teamID, chatID); err != nil {
-				slog.Warn("machine group: mirror team group failed", "teamId", teamID, "chatId", chatID, "error", err)
-				return
-			}
-			if a.TeamSync != nil {
+		// The Feishu group exists now. Record it and any bot revoked while the
+		// group was being created in one guarded store write; otherwise a late
+		// chatID could escape the revocation queue. Fail the request rather than
+		// silently claiming a fully recorded group when the authority is down.
+		if err := a.Repository.AddTeamGroupChatWithBotGuard(r.Context(), teamID, chatID, appIDs); err != nil {
+			slog.Warn("machine group: mirror team group failed", "teamId", teamID, "chatId", chatID, "error", err)
+			writeJSONNoStore(w, http.StatusServiceUnavailable, machineGroupFailure{OK: false, Error: "store_unavailable"})
+			return
+		}
+		if a.TeamSync != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
 				if err := a.TeamSync.PushToMembers(ctx, teamID); err != nil {
 					slog.Warn("machine group: team-sync push failed", "teamId", teamID, "chatId", chatID, "error", err)
 				}
-			}
-		}()
+			}()
+		}
 	}
 	slog.Info("team-agents group created", "byUnionId", principal.UnionID, "byMachineId", principal.MachineID,
 		"teamId", gate.team.ID, "bots", len(appIDs), "members", len(memberUnionIDs), "chatId", result.ChatID)
@@ -402,12 +420,26 @@ func (a *Apex) addMachineGroupMembers(w http.ResponseWriter, r *http.Request, ch
 	}
 	// Only an actual member write consumes the window.
 	a.machineGroupThrottle().arm(principal.MachineID, gate.now)
+	// Persist add intent before the external side effect. If this process dies
+	// or the post-write resolve fails, team-sync can still settle the addition
+	// against the latest roster instead of losing a revoked bot in the chat.
+	additions, err := a.Repository.PrepareTeamExternalBotAdditions(ctx, gate.team.ID, chatID, appIDs)
+	if err != nil {
+		slog.Warn("machine group members: prepare bot additions failed", "teamId", gate.team.ID, "chatId", chatID, "error", err)
+		writeJSONNoStore(w, http.StatusServiceUnavailable, machineGroupFailure{OK: false, Error: "store_unavailable"})
+		return
+	}
 	// Best effort like addBotsToChat/addUsersToChat: refused IDs are
 	// reported, the request itself still succeeds.
 	invalidBots, invalidOwners := appIDs, ownerUnionIDs
 	if a.Feishu != nil {
 		invalidBots, _ = a.Feishu.AddBotsToChat(ctx, token, chatID, appIDs)
 		invalidOwners, _ = a.Feishu.AddUsersToChat(ctx, token, chatID, ownerUnionIDs)
+	}
+	if err := a.Repository.ResolveTeamExternalBotAdditions(ctx, gate.team.ID, chatID, additions); err != nil {
+		slog.Warn("machine group members: guard bot additions failed", "teamId", gate.team.ID, "chatId", chatID, "error", err)
+		writeJSONNoStore(w, http.StatusServiceUnavailable, machineGroupFailure{OK: false, Error: "store_unavailable"})
+		return
 	}
 	if a.TeamSync != nil {
 		teamID := gate.team.ID

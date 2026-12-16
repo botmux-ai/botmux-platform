@@ -113,6 +113,38 @@ type TeamBotRef struct {
 	AppID     string `json:"appId" bson:"appId"`
 }
 
+// TeamExternalBot is a Feishu bot that runs outside botmux (no bound
+// machine reports it) and that a team member added to the team. The member
+// vouches for it: RegisteredBy is that member, and the bot is honoured only
+// while they are still in the team. UnionID is optional; without it botmux
+// bots trust the bot only inside the team's own group chats.
+type TeamExternalBot struct {
+	AppID        string `json:"appId" bson:"appId"`
+	Name         string `json:"name" bson:"name"`
+	UnionID      string `json:"unionId,omitempty" bson:"unionId,omitempty"`
+	RegisteredBy string `json:"registeredBy" bson:"registeredBy"`
+	RegisteredAt int64  `json:"registeredAt" bson:"registeredAt,truncate"`
+}
+
+// TeamExternalBotRemoval is a durable, idempotent Feishu cleanup obligation.
+// It is written in the same atomic update that removes the roster entry, so a
+// process crash cannot leave a revoked bot in a trusted team chat with no
+// record that it still needs to be evicted. Completion removes the obligation.
+type TeamExternalBotRemoval struct {
+	ID     string `json:"id" bson:"id"`
+	AppID  string `json:"appId" bson:"appId"`
+	ChatID string `json:"chatId" bson:"chatId"`
+}
+
+// TeamExternalBotAddition records intent before a Feishu add to an already
+// trusted chat. If the process crashes or the post-write guard fails, the
+// reconciler can still evict a bot revoked while the add was in flight.
+type TeamExternalBotAddition struct {
+	ID     string `json:"id" bson:"id"`
+	AppID  string `json:"appId" bson:"appId"`
+	ChatID string `json:"chatId" bson:"chatId"`
+}
+
 type PendingInvite struct {
 	UnionID   string `json:"unionId" bson:"unionId"`
 	OpenID    string `json:"openId,omitempty" bson:"openId,omitempty"`
@@ -130,6 +162,14 @@ type TeamDoc struct {
 	HallChatID     string          `json:"hallChatId,omitempty" bson:"hallChatId,omitempty"`
 	GroupChatIDs   []string        `json:"groupChatIds,omitempty" bson:"groupChatIds,omitempty"`
 	PendingInvites []PendingInvite `json:"pendingInvites,omitempty" bson:"pendingInvites,omitempty"`
+	// ExternalBots are bots without a botmux machine, added by members.
+	ExternalBots []TeamExternalBot `json:"externalBots,omitempty" bson:"externalBots,omitempty"`
+	// ExternalBotRemovals are Feishu chat evictions still owed for revoked
+	// external bots. They are internal cleanup state, never roster entries.
+	ExternalBotRemovals []TeamExternalBotRemoval `json:"externalBotRemovals,omitempty" bson:"externalBotRemovals,omitempty"`
+	// ExternalBotAdditions are in-flight adds to already trusted chats. They
+	// make post-revoke cleanup durable across guard failures and restarts.
+	ExternalBotAdditions []TeamExternalBotAddition `json:"externalBotAdditions,omitempty" bson:"externalBotAdditions,omitempty"`
 	// RepoPresets is the Issue Board preset repository list.
 	RepoPresets []TeamRepoPreset `json:"repoPresets,omitempty" bson:"repoPresets,omitempty"`
 	// IssueForm is the customizable Issue Board create form; nil means
