@@ -50,6 +50,9 @@ type TeamRepository interface {
 	RemoveTeamMember(context.Context, string, string) error
 	UpdateTeamBots(context.Context, string, []TeamBotRef, []TeamBotRef) error
 	AddTeamGroupChat(context.Context, string, string) error
+	AddTeamGroupChatWithBotGuard(ctx context.Context, teamID, chatID string, appIDs []string) error
+	PrepareTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, appIDs []string) ([]TeamExternalBotAddition, error)
+	ResolveTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, additions []TeamExternalBotAddition) error
 	CompareAndSetTeamHallChat(context.Context, string, string, string) (bool, error)
 	GetTeams(context.Context, []string) (map[string]TeamDoc, error)
 	ListTeamsForUser(context.Context, string) ([]TeamDoc, error)
@@ -65,6 +68,8 @@ type TeamRepository interface {
 	PutTeamExternalBot(ctx context.Context, teamID string, bot TeamExternalBot) error
 	RemoveTeamExternalBot(ctx context.Context, teamID, appID, registeredBy, actor string) (bool, error)
 	RemoveTeamExternalBotsBy(ctx context.Context, teamID, registeredBy string) error
+	RemoveTeamExternalBotsByWhileNonMember(ctx context.Context, teamID, registeredBy string) error
+	CompleteTeamExternalBotRemoval(ctx context.Context, teamID, removalID, appID, chatID string) error
 	MachineReportsBot(ctx context.Context, appID string) (bool, error)
 }
 

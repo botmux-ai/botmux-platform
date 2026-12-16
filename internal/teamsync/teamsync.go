@@ -12,8 +12,8 @@ import (
 // OwnerUnionID is the bot's machine owner, always taken from the current
 // MachineDoc (never from the daemon), and is absent when it is unknown; for an
 // external bot it is the member who registered it. External marks a bot that
-// runs outside botmux (never a bot of the receiving machine); daemons that do
-// not know the field ignore it.
+// runs outside botmux (never a bot of the receiving machine). The service
+// strips these entries for daemons that predate external appId pairing.
 type Bot struct {
 	AppID        string `json:"appId"`
 	UnionID      string `json:"unionId,omitempty"`
@@ -39,12 +39,15 @@ type Message struct {
 }
 
 // CanonicalBot is the revision representation. Unlike Bot, its optional wire
-// fields are always materialized as empty strings before hashing.
+// string fields are always materialized as empty strings before hashing.
+// External is emitted only when true, preserving legacy revisions for teams
+// whose trust semantics did not change.
 type CanonicalBot struct {
 	AppID        string `json:"appId"`
 	UnionID      string `json:"unionId"`
 	Name         string `json:"name"`
 	OwnerUnionID string `json:"ownerUnionId"`
+	External     bool   `json:"external,omitempty"`
 }
 
 // CanonicalTeam is the stable, fully materialized revision representation.
@@ -77,7 +80,7 @@ func Canonicalize(teams []Team) []CanonicalTeam {
 
 		bots := make([]CanonicalBot, 0, len(team.Bots))
 		for _, bot := range team.Bots {
-			bots = append(bots, CanonicalBot{AppID: bot.AppID, UnionID: bot.UnionID, Name: bot.Name, OwnerUnionID: bot.OwnerUnionID})
+			bots = append(bots, CanonicalBot{AppID: bot.AppID, UnionID: bot.UnionID, Name: bot.Name, OwnerUnionID: bot.OwnerUnionID, External: bot.External})
 		}
 		if bots == nil {
 			bots = []CanonicalBot{}
@@ -131,6 +134,9 @@ func CanonicalJSON(teams []Team) []byte {
 			dst = appendStringField(dst, "unionId", bot.UnionID, false)
 			dst = appendStringField(dst, "name", bot.Name, false)
 			dst = appendStringField(dst, "ownerUnionId", bot.OwnerUnionID, false)
+			if bot.External {
+				dst = append(dst, `,"external":true`...)
+			}
 			dst = append(dst, '}')
 		}
 		dst = append(dst, ']')

@@ -39,9 +39,16 @@ type Service struct {
 	hallAttempts      map[string]time.Time
 	hallTeachAt       map[string]time.Time
 	hallTeachAttempts map[string]int
-	writeEnabled      bool
-	// teachDelay is hallTeachDelay; tests shorten it.
+	// External-bot evictions are durable in the team document. These maps only
+	// suppress duplicate work and back off failures; a process restart simply
+	// retries the persisted obligations immediately.
+	externalRemovalRunning map[string]bool
+	externalRemovalRetryAt map[string]time.Time
+	writeEnabled           bool
+	// teachDelay is hallTeachDelay; tests shorten it. now is time.Now; tests
+	// replace it to exercise retry windows without sleeping.
 	teachDelay time.Duration
+	now        func() time.Time
 }
 
 type cachedTeam struct {
@@ -54,7 +61,8 @@ func NewService(repository store.Repository, registry *tunnel.Registry, client *
 		repository: repository, registry: registry, feishu: client,
 		cache: make(map[string]cachedTeam), hallAttempts: make(map[string]time.Time),
 		hallTeachAt: make(map[string]time.Time), hallTeachAttempts: make(map[string]int),
-		writeEnabled: true, teachDelay: hallTeachDelay,
+		externalRemovalRunning: make(map[string]bool), externalRemovalRetryAt: make(map[string]time.Time),
+		writeEnabled: true, teachDelay: hallTeachDelay, now: time.Now,
 	}
 }
 
@@ -73,32 +81,65 @@ func (s *Service) Invalidate(teamID string) {
 }
 
 func (s *Service) MaybeSendTeamSync(ctx context.Context, machineID, clientRevision string) error {
+	maintenanceTeamIDs, err := s.sendTeamSyncOnly(ctx, machineID, clientRevision)
+	// Trust revocation is delivered before any Feishu cleanup. Cleanup uses an
+	// independent budget so a hung chat API cannot consume the push context.
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	for _, teamID := range maintenanceTeamIDs {
+		if cleanupErr := s.reconcileExternalBotRemovals(cleanupCtx, teamID, false); cleanupErr != nil {
+			slog.Warn("reconcile external bot removals", "teamId", teamID, "error", cleanupErr)
+		}
+	}
+	return err
+}
+
+// sendTeamSyncOnly is the push-loop fast path: it never performs Feishu work.
+// The caller can therefore attempt every member before reconciling once.
+func (s *Service) sendTeamSyncOnly(ctx context.Context, machineID, clientRevision string) ([]string, error) {
 	machine, ok := s.registry.Get(machineID)
 	if !ok {
-		return nil
+		return nil, nil
 	}
+	message, maintenanceTeamIDs, err := s.teamSyncMessage(ctx, machine, clientRevision)
+	if err == nil && message != nil {
+		s.registry.SendToMachineSnapshot(machine, *message)
+	}
+	return maintenanceTeamIDs, err
+}
+
+// teamSyncMessage builds the payload for one daemon. External entries are
+// stripped before hashing for daemons that predate external-appId pairing, so
+// their revision and payload can never resurrect the old union-only trust.
+func (s *Service) teamSyncMessage(ctx context.Context, machine tunnel.MachineConn, clientRevision string) (*Message, []string, error) {
 	docs, err := s.repository.ListTeamsForUser(ctx, machine.UnionID)
 	if err != nil {
 		// A storage outage is not an authoritative empty list. Do not send an
 		// empty team-sync that would revoke daemon trust.
-		return err
+		return nil, nil, err
 	}
 	teams := make([]Team, 0, len(docs))
+	maintenanceTeamIDs := make([]string, 0)
 	for _, doc := range docs {
+		if len(doc.ExternalBotRemovals) > 0 || len(doc.ExternalBotAdditions) > 0 || len(doc.ExternalBots) > 0 {
+			maintenanceTeamIDs = append(maintenanceTeamIDs, doc.ID)
+		}
 		entry, exists, err := s.teamEntry(ctx, doc.ID, &doc)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if exists {
 			teams = append(teams, entry)
 		}
 	}
+	if !daemonSupportsExternalBots(machine.BotmuxVersion) {
+		teams = withoutExternalBots(teams)
+	}
 	revision := Revision(teams)
 	if revision == clientRevision {
-		return nil
+		return nil, maintenanceTeamIDs, nil
 	}
-	s.registry.SendToMachine(machineID, Message{Type: "team-sync", Rev: revision, Teams: teams})
-	return nil
+	return &Message{Type: "team-sync", Rev: revision, Teams: teams}, maintenanceTeamIDs, nil
 }
 
 func (s *Service) PushToMembers(ctx context.Context, teamID string) error {
@@ -114,9 +155,14 @@ func (s *Service) PushToMembers(ctx context.Context, teamID string) error {
 		if machine.TeamSyncRev == nil {
 			continue
 		}
-		if err := s.MaybeSendTeamSync(ctx, machine.MachineID, *machine.TeamSyncRev); err != nil {
+		if _, err := s.sendTeamSyncOnly(ctx, machine.MachineID, *machine.TeamSyncRev); err != nil {
 			slog.Warn("push team sync", "teamId", teamID, "machineId", machine.MachineID, "error", err)
 		}
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if err := s.reconcileExternalBotRemovals(cleanupCtx, teamID, true); err != nil {
+		slog.Warn("reconcile external bot removals on push", "teamId", teamID, "error", err)
 	}
 	return nil
 }
@@ -207,6 +253,19 @@ func (s *Service) externalBots(ctx context.Context, team store.TeamDoc) []Bot {
 }
 
 func (s *Service) ensureHall(ctx context.Context, team store.TeamDoc) string {
+	appIDs := team.BotmuxBotAppIDs()
+	machines, err := s.repository.ListMachinesForUsers(ctx, team.Members)
+	if err != nil {
+		// Degraded hall creation is restricted to already opted-in botmux bots;
+		// an unvalidated external entry must never be added by accident.
+		slog.Warn("hall bot member machines unavailable", "teamId", team.ID, "error", err)
+	} else {
+		appIDs = team.HallBotAppIDs(machines)
+	}
+	return s.ensureHallWithAppIDs(ctx, team, appIDs)
+}
+
+func (s *Service) ensureHallWithAppIDs(ctx context.Context, team store.TeamDoc, appIDs []string) string {
 	s.mu.Lock()
 	writeEnabled := s.writeEnabled
 	last := s.hallAttempts[team.ID]
@@ -217,13 +276,18 @@ func (s *Service) ensureHall(ctx context.Context, team store.TeamDoc) string {
 	s.hallAttempts[team.ID] = time.Now()
 	s.mu.Unlock()
 
-	chatID, invalid, err := s.feishu.CreateHallGroup(ctx, team.Name, team.HallBotAppIDs())
+	chatID, invalid, err := s.feishu.CreateHallGroup(ctx, team.Name, team.BotmuxBotAppIDs())
 	if err != nil || chatID == "" {
 		slog.Warn("create team hall", "teamId", team.ID, "invalidBots", len(invalid), "error", err)
 		return ""
 	}
 	won, err := s.repository.CompareAndSetTeamHallChat(ctx, team.ID, "", chatID)
 	if err == nil && won {
+		if _, err := s.addExternalBotsToHall(ctx, team.ID, chatID, appIDs); err != nil {
+			// The next teamEntry retries active additions; no external bot was
+			// inserted before the hall became visible to daemons.
+			slog.Warn("prepare external bots for new hall", "teamId", team.ID, "error", err)
+		}
 		s.Invalidate(team.ID)
 		return chatID
 	}
@@ -254,11 +318,18 @@ func (s *Service) SyncHallMembers(ctx context.Context, teamID string, addAppIDs,
 	if !s.feishuWritable() {
 		return nil
 	}
+	machines, err := s.repository.ListMachinesForUsers(ctx, team.Members)
+	if err != nil {
+		// Without complete member machines we cannot decide which external bots
+		// are active. Do not use a partial answer for either addition or removal.
+		return err
+	}
+	hallBotAppIDs := team.HallBotAppIDs(machines)
 	if team.HallChatID == "" {
 		s.mu.Lock()
 		delete(s.hallAttempts, teamID) // a user-driven change bypasses the retry window
 		s.mu.Unlock()
-		built := s.ensureHall(ctx, team)
+		built := s.ensureHallWithAppIDs(ctx, team, hallBotAppIDs)
 		// CreateHallGroup pulled the existing bots in but taught nobody; teach
 		// once here or bots added before the hall existed may never learn.
 		if built != "" {
@@ -280,16 +351,40 @@ func (s *Service) SyncHallMembers(ctx context.Context, teamID string, addAppIDs,
 		return nil
 	}
 	hallChatID := team.HallChatID
+	// A late async add from a registration that has already been revoked must
+	// not reintroduce the bot. Re-registering after this read runs its own add.
+	addAppIDs = stringsIn(addAppIDs, hallBotAppIDs)
 	if len(addAppIDs) > 0 {
-		invalid, _ := s.feishu.AddBotsToChat(ctx, token, team.HallChatID, addAppIDs)
+		externalCandidates := make([]string, 0)
+		for _, bot := range team.ActiveExternalBots(machines) {
+			if slices.Contains(addAppIDs, bot.AppID) {
+				externalCandidates = append(externalCandidates, bot.AppID)
+			}
+		}
+		ordinaryAdds := withoutStrings(addAppIDs, externalCandidates)
+		invalid := make([]string, 0)
+		if len(ordinaryAdds) > 0 {
+			refused, _ := s.feishu.AddBotsToChat(ctx, token, team.HallChatID, ordinaryAdds)
+			invalid = append(invalid, refused...)
+		}
+		if len(externalCandidates) > 0 {
+			refused, err := s.addExternalBotsToHall(ctx, teamID, team.HallChatID, externalCandidates)
+			if err != nil {
+				return err
+			}
+			invalid = append(invalid, refused...)
+		}
 		// Every add rejected: the hall is probably gone. Confirm, then rebuild
 		// with all team bots.
 		if len(invalid) == len(addAppIDs) && s.feishu.GetChatStatus(ctx, token, team.HallChatID) == feishu.ChatGone {
-			newID, _, createErr := s.feishu.CreateHallGroup(ctx, team.Name, team.HallBotAppIDs())
+			newID, _, createErr := s.feishu.CreateHallGroup(ctx, team.Name, team.BotmuxBotAppIDs())
 			if createErr == nil && newID != "" {
 				won, casErr := s.repository.CompareAndSetTeamHallChat(ctx, teamID, team.HallChatID, newID)
 				if casErr == nil && won {
 					hallChatID = newID
+					if _, err := s.addExternalBotsToHall(ctx, teamID, newID, hallBotAppIDs); err != nil {
+						return err
+					}
 				} else {
 					// Concurrent loser: another pod rebuilt first.
 					_ = s.feishu.DisbandChat(ctx, token, newID)
@@ -310,12 +405,16 @@ func (s *Service) SyncHallMembers(ctx context.Context, teamID string, addAppIDs,
 	// Never evict a bot the hall should still hold: the caller's list was
 	// computed before this read, and the same appId may be a botmux bot and
 	// an external bot, or have been registered again meanwhile.
-	removeAppIDs = withoutStrings(removeAppIDs, team.HallBotAppIDs())
+	removeAppIDs = withoutStrings(removeAppIDs, hallBotAppIDs)
 	if len(removeAppIDs) > 0 {
-		// Best effort, like removeBotsFromChat: a leftover member is harmless
-		// because trust follows the roster, not hall membership.
 		if err := s.feishu.RemoveBotsFromChat(ctx, token, hallChatID, removeAppIDs); err != nil {
 			slog.Warn("remove bots from hall", "teamId", teamID, "error", err)
+		}
+		// A registration may have landed after the first team read but before the
+		// Feishu deletion. Re-read after the write and restore anything active;
+		// registrations later than this read run their own add afterwards.
+		if err := s.readdActiveHallBots(ctx, teamID, hallChatID, removeAppIDs); err != nil {
+			slog.Warn("reconcile hall bots after removal", "teamId", teamID, "error", err)
 		}
 	}
 	return nil
@@ -500,6 +599,17 @@ func withoutStrings(values, drop []string) []string {
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if !slices.Contains(drop, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// stringsIn is values restricted to keep, in order.
+func stringsIn(values, keep []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if slices.Contains(keep, value) {
 			out = append(out, value)
 		}
 	}

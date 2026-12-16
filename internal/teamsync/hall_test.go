@@ -369,3 +369,42 @@ func TestSyncHallMembersKeepsBotsTheHallStillHolds(t *testing.T) {
 		t.Fatalf("hall removals = %d, want still 1", n)
 	}
 }
+
+func TestSyncHallMembersDoesNotAddExternalBotNowOnMemberMachine(t *testing.T) {
+	f := newHallFixture(t, "")
+	ctx := context.Background()
+	if err := f.repo.PutTeamExternalBot(ctx, "team1", store.TeamExternalBot{AppID: "cli_private", Name: "Private", RegisteredBy: "on_owner", RegisteredAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// The same appId is installed on a member's botmux machine after the
+	// external registration. Roster readers already hide it; hall creation
+	// must use the same member-machine authority.
+	if err := f.repo.PersistRegister(ctx, store.RegisterMachine{
+		MachineID: "aa11bb22cc33dd44", UnionID: "on_owner", OwnerName: "Owner", Name: "box",
+		Bots: []store.BotInfo{{AppID: "cli_a", Name: "Alpha"}, {AppID: "cli_private", Name: "Private"}}, LastSeen: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.SyncHallMembers(ctx, "team1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var added strings.Builder
+	for _, call := range f.feishu.find(http.MethodPost, "/open-apis/im/v1/chats/oc_built/members") {
+		added.WriteString(call.Body)
+	}
+	if !strings.Contains(added.String(), `"cli_a"`) || strings.Contains(added.String(), `"cli_private"`) {
+		t.Fatalf("hall members added = %s, want cli_a and no member-machine private bot", added.String())
+	}
+}
+
+func TestSyncHallMembersDoesNotReaddAlreadyRevokedExternalBot(t *testing.T) {
+	f := newHallFixture(t, "oc_hall")
+	// Simulates a registration's async hall-add arriving after a delete has
+	// already removed the roster entry and drained its cleanup queue.
+	if err := f.service.SyncHallMembers(context.Background(), "team1", []string{"cli_revoked"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.feishu.find(http.MethodPost, "/open-apis/im/v1/chats/oc_hall/members"); len(calls) != 0 {
+		t.Fatalf("revoked bot was re-added to the hall: %+v", calls)
+	}
+}

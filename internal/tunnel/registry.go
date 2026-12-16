@@ -402,6 +402,16 @@ func (r *Registry) SendToMachine(machineID string, message any) bool {
 	return machine != nil && machine.Control.Send(message) == nil
 }
 
+// SendToMachineSnapshot sends a version-specific payload only to the exact
+// control snapshot that authorized it. A reconnect with different daemon
+// capabilities must never receive a payload built for its predecessor.
+func (r *Registry) SendToMachineSnapshot(machine MachineConn, message any) bool {
+	r.mu.RLock()
+	current := r.machines[machine.MachineID]
+	r.mu.RUnlock()
+	return current != nil && machine.Control != nil && current.Control == machine.Control && machine.Control.Send(message) == nil
+}
+
 func (r *Registry) SendToUser(unionID string, message any) int {
 	machines := r.ListForUser(unionID)
 	delivered := 0

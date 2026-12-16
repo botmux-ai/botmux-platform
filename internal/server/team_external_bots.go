@@ -187,9 +187,10 @@ func (a *Apex) removeExternalBot(w http.ResponseWriter, r *http.Request, session
 		return
 	}
 	slog.Info("team external bot removed", "teamId", teamID, "appId", appID, "by", session.UnionID, "registeredBy", entry.RegisteredBy)
-	// Best-effort hall removal (skipped for a bot the hall should still
-	// hold); trust follows the roster, pushed right after.
-	a.syncHallAsync(teamID, nil, []string{appID}, true)
+	// The removal was queued atomically with the roster write. Reconciliation
+	// evicts the bot from the hall and every ordinary team chat, with retries;
+	// team-sync revocation is pushed independently right after.
+	a.syncHallAsync(teamID, nil, nil, true)
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 

@@ -22,6 +22,8 @@ func RunRepository(t *testing.T, newDB NewDatabase, opts ...Option) {
 	t.Run("Machines", func(t *testing.T) { testMachines(t, newDB(t)) })
 	t.Run("UsersAndTeams", func(t *testing.T) { testTeams(t, newDB(t)) })
 	t.Run("TeamExternalBots", func(t *testing.T) { testTeamExternalBots(t, newDB(t)) })
+	t.Run("TeamExternalBotRemovals", func(t *testing.T) { testTeamExternalBotRemovals(t, newDB(t)) })
+	t.Run("TeamGroupBotGuards", func(t *testing.T) { testTeamGroupBotGuards(t, newDB(t)) })
 	t.Run("Devices", func(t *testing.T) { testDevices(t, newDB(t)) })
 	t.Run("DesktopSessionFences", func(t *testing.T) { testDesktopFences(t, newDB(t)) })
 	t.Run("Credentials", func(t *testing.T) { testCredentials(t, newDB(t)) })

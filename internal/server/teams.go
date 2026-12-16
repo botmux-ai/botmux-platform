@@ -329,11 +329,16 @@ func (a *Apex) leaveTeam(w http.ResponseWriter, r *http.Request, session *auth.S
 		return
 	}
 	// Once more after the membership is gone: a registration that was in
-	// flight during the first pass passed its member check before the
-	// removal, and none can pass it now. Best effort; readers skip entries
-	// of non-members, and a rejoin purges them.
-	if err := a.Repository.RemoveTeamExternalBotsBy(r.Context(), teamID, session.UnionID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	// flight during the first pass passed its member check before the removal.
+	// The non-member fence stops this old leave from touching a new epoch if
+	// the person has already rejoined. Both passes persist chat evictions.
+	if err := a.Repository.RemoveTeamExternalBotsByWhileNonMember(r.Context(), teamID, session.UnionID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		// Membership is already gone, so the caller can safely retry leave: the
+		// next pass persists any missed eviction instead of reporting a false
+		// fully-revoked success.
 		slog.Warn("second external bot cleanup on leave", "teamId", teamID, "unionId", session.UnionID, "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, apexError{Error: "store_unavailable"})
+		return
 	}
 	// Leaving drops the co-manager grants this team justified on other
 	// members' machines. teams and machines are separate collections, so
@@ -410,7 +415,7 @@ func (a *Apex) acceptInvite(w http.ResponseWriter, r *http.Request, session *aut
 	// raced a registration can leave one behind). Not for a current member
 	// accepting twice.
 	if team, err := a.Repository.GetTeam(r.Context(), payload.TeamID); err == nil && !contains(team.Members, session.UnionID) && len(team.ExternalBots) > 0 {
-		if err := a.Repository.RemoveTeamExternalBotsBy(r.Context(), payload.TeamID, session.UnionID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := a.Repository.RemoveTeamExternalBotsByWhileNonMember(r.Context(), payload.TeamID, session.UnionID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusServiceUnavailable, apexError{Error: "store_unavailable"})
 			return
 		}
@@ -692,7 +697,8 @@ func (a *Apex) syncHallAsync(teamID string, add, remove []string, push bool) {
 		defer cancel()
 		if err := a.TeamSync.SyncHallMembers(ctx, teamID, add, remove); err != nil {
 			slog.Warn("sync hall", "teamId", teamID, "error", err)
-			return
+			// Roster revocation and its push are independent of hall maintenance;
+			// do not suppress them when a Feishu/store step failed.
 		}
 		if push {
 			_ = a.TeamSync.PushToMembers(ctx, teamID)
