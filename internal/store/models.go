@@ -136,6 +136,19 @@ type TeamExternalBotRemoval struct {
 	ChatID string `json:"chatId" bson:"chatId"`
 }
 
+// Addition scope records which kind of chat an addition intent targets, so
+// reconciliation can tell a replaced hall from an explicit invite to an
+// arbitrary existing group.
+const (
+	// ExternalBotAdditionScopeHall is the team hall (HallChatID at creation).
+	ExternalBotAdditionScopeHall = "hall"
+	// ExternalBotAdditionScopeGroup is a chat persisted in GroupChatIDs.
+	ExternalBotAdditionScopeGroup = "group"
+	// ExternalBotAdditionScopeArbitrary is any other existing chat the
+	// machine-group members endpoint explicitly added the bot to.
+	ExternalBotAdditionScopeArbitrary = "arbitrary"
+)
+
 // TeamExternalBotAddition records intent before a Feishu add to an already
 // trusted chat. If the process crashes or the post-write guard fails, the
 // reconciler can still evict a bot revoked while the add was in flight.
@@ -143,6 +156,13 @@ type TeamExternalBotAddition struct {
 	ID     string `json:"id" bson:"id"`
 	AppID  string `json:"appId" bson:"appId"`
 	ChatID string `json:"chatId" bson:"chatId"`
+	// Scope is the trust domain of ChatID at creation. Only an explicit
+	// "group" or "arbitrary" value proves a non-hall invite and keeps
+	// active-preserving settlement. An empty value (records written before
+	// the field existed) or any unknown value cannot prove the chat origin, so
+	// it is treated as hall-like and defaults to safe revocation once the chat
+	// leaves the tracked set.
+	Scope string `json:"scope,omitempty" bson:"scope,omitempty"`
 }
 
 type PendingInvite struct {

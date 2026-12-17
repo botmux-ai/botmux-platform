@@ -14,6 +14,10 @@ const MaxTeamExternalBots = 50
 // re-registration racing other writes to the same array.
 const externalBotReplaceAttempts = 3
 
+// externalHallCASAttempts bounds the roster-snapshot CAS retry loop of a hall
+// rebuild racing external-bot registration/removal in the read-to-write window.
+const externalHallCASAttempts = 5
+
 // ErrNotTeamMember means the member who would vouch for an external bot is
 // not (or no longer) in the team.
 var ErrNotTeamMember = errors.New("store: not a team member")
@@ -285,6 +289,75 @@ func (s *DocumentRepository) recordTeamGroupBots(ctx context.Context, teamID, ch
 // eviction after a crash is harmless; repeating this acknowledgement is too.
 func (s *DocumentRepository) CompleteTeamExternalBotRemoval(ctx context.Context, teamID, removalID, appID, chatID string) error {
 	return s.updateTeamRequired(ctx, teamID, Document{"$pull": Document{"externalBotRemovals": Document{"id": removalID, "appId": appID, "chatId": chatID}}})
+}
+
+// ConvertTeamExternalBotAdditionToRemoval atomically replaces one addition
+// intent with an unconditional removal obligation for the same app/chat. The
+// filter on the intent id makes the conversion a no-op once the intent is
+// already settled, so concurrent reconcilers cannot duplicate the obligation
+// from a stale intent.
+func (s *DocumentRepository) ConvertTeamExternalBotAdditionToRemoval(ctx context.Context, teamID string, addition TeamExternalBotAddition) error {
+	c, err := s.collection(ctx, collectionTeams)
+	if err != nil {
+		return err
+	}
+	removal := TeamExternalBotRemoval{
+		ID:     randomDocumentID("xrm_"),
+		AppID:  addition.AppID,
+		ChatID: addition.ChatID,
+	}
+	update := Document{
+		"$pull":     Document{"externalBotAdditions": Document{"id": addition.ID}},
+		"$addToSet": Document{"externalBotRemovals": Document{"$each": externalBotRemovalDocuments([]TeamExternalBotRemoval{removal})}},
+	}
+	r, err := c.UpdateOne(ctx, Document{"_id": teamID, "externalBotAdditions.id": addition.ID}, update, false)
+	if err != nil {
+		return normalizeDBError(err)
+	}
+	_ = r
+	return nil
+}
+
+// ResolveHallExternalBotAdditionIfCurrent is the identity-CAS settlement for a
+// hall-bound intent. The update filter requires hallChatId to still equal the
+// intent's chat, so a hall replacement that lands between the caller's identity
+// read and this commit prevents the pull: matched is false and the intent
+// survives for the caller to convert into an unconditional removal. When the
+// app was revoked while the add was in flight, an unconditional removal for the
+// same chat is queued atomically with the pull.
+func (s *DocumentRepository) ResolveHallExternalBotAdditionIfCurrent(ctx context.Context, teamID string, addition TeamExternalBotAddition) (bool, error) {
+	c, err := s.collection(ctx, collectionTeams)
+	if err != nil {
+		return false, err
+	}
+	team, err := s.GetTeam(ctx, teamID)
+	if err != nil {
+		return false, err
+	}
+	machines, err := s.ListMachinesForUsers(ctx, team.Members)
+	if err != nil {
+		return false, err
+	}
+	activeIDs := team.HallBotAppIDs(machines)
+	update := Document{"$pull": Document{"externalBotAdditions": Document{"id": addition.ID}}}
+	if !contains(activeIDs, addition.AppID) {
+		removal := TeamExternalBotRemoval{
+			ID:     randomDocumentID("xrm_"),
+			AppID:  addition.AppID,
+			ChatID: addition.ChatID,
+		}
+		update["$addToSet"] = Document{"externalBotRemovals": Document{"$each": externalBotRemovalDocuments([]TeamExternalBotRemoval{removal})}}
+	}
+	filter := Document{
+		"_id":                     teamID,
+		"externalBotAdditions.id": addition.ID,
+		"hallChatId":              addition.ChatID,
+	}
+	r, err := c.UpdateOne(ctx, filter, update, false)
+	if err != nil {
+		return false, normalizeDBError(err)
+	}
+	return r.Matched > 0, nil
 }
 
 func queueExternalBotRemovals(update Document, team TeamDoc, appIDs []string) {

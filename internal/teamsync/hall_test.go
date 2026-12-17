@@ -3,6 +3,7 @@ package teamsync
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,12 +75,16 @@ type feishuCall struct {
 }
 
 type fakeFeishu struct {
-	t         *testing.T
-	server    *httptest.Server
-	mu        sync.Mutex
-	calls     []feishuCall
-	removeErr bool
-	hallBots  []map[string]string
+	t                 *testing.T
+	server            *httptest.Server
+	mu                sync.Mutex
+	calls             []feishuCall
+	removeErr         bool
+	hallBots          []map[string]string
+	invalidAddChat    string
+	chatStatusCodes   map[string]int
+	removeStatusCodes map[string]int
+	addDelay          time.Duration
 }
 
 func newFakeFeishu(t *testing.T) *fakeFeishu {
@@ -88,17 +93,47 @@ func newFakeFeishu(t *testing.T) *fakeFeishu {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.calls = append(f.calls, feishuCall{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body)})
-		removeErr, hallBots := f.removeErr, f.hallBots
+		removeErr, hallBots, invalidAddChat, chatStatusCodes, removeStatusCodes := f.removeErr, f.hallBots, f.invalidAddChat, f.chatStatusCodes, f.removeStatusCodes
+		addDelay := f.addDelay
 		f.mu.Unlock()
+		// Simulate slow Feishu add calls for starvation tests. The call is
+		// still recorded above at handler entry, so a DELETE issued earlier is
+		// observable even when the client gives up waiting.
+		if addDelay > 0 && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/members") {
+			select {
+			case <-time.After(addDelay):
+			case <-r.Context().Done():
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 			_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"t-test","expire":7200}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/chats/") && !strings.Contains(r.URL.Path, "/members"):
+			chatID := strings.TrimPrefix(r.URL.Path, "/open-apis/im/v1/chats/")
+			if code, ok := chatStatusCodes[chatID]; ok && code != 0 {
+				_, _ = fmt.Fprintf(w, `{"code":%d,"msg":"chat status"}`, code)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":0,"data":{}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/chats":
 			_, _ = io.WriteString(w, `{"code":0,"data":{"chat_id":"oc_built"}}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/members") && invalidAddChat != "" && strings.Contains(r.URL.Path, invalidAddChat):
+			_, _ = io.WriteString(w, `{"code":0,"data":{"invalid_id_list":["cli_stale"]}}`)
 		case strings.HasSuffix(r.URL.Path, "/members/bots"):
 			payload, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]any{"items": hallBots, "has_more": false}})
 			_, _ = w.Write(payload)
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/members"):
+			chatID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/open-apis/im/v1/chats/"), "/members")
+			if code, ok := removeStatusCodes[chatID]; ok && code != 0 {
+				_, _ = fmt.Fprintf(w, `{"code":%d,"msg":"remove status"}`, code)
+				return
+			}
+			if removeErr {
+				_, _ = io.WriteString(w, `{"code":232099,"msg":"remove refused"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":0,"data":{}}`)
 		case strings.HasSuffix(r.URL.Path, "/members") && r.Method == http.MethodDelete && removeErr:
 			_, _ = io.WriteString(w, `{"code":232099,"msg":"remove refused"}`)
 		case strings.HasSuffix(r.URL.Path, "/members"):

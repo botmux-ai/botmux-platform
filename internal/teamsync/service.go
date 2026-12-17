@@ -379,14 +379,28 @@ func (s *Service) SyncHallMembers(ctx context.Context, teamID string, addAppIDs,
 		if len(invalid) == len(addAppIDs) && s.feishu.GetChatStatus(ctx, token, team.HallChatID) == feishu.ChatGone {
 			newID, _, createErr := s.feishu.CreateHallGroup(ctx, team.Name, team.BotmuxBotAppIDs())
 			if createErr == nil && newID != "" {
-				won, casErr := s.repository.CompareAndSetTeamHallChat(ctx, teamID, team.HallChatID, newID)
+				// The old hall was reported gone but may still be alive
+				// (232001/232002 collapse to ChatGone). The CAS method reads
+				// the freshest external-bot set at execution time and queues
+				// unconditional old-hall evictions atomically with the swap,
+				// covering bots registered after this pre-create snapshot.
+				won, casErr := s.repository.CompareAndReplaceTeamHallChatWithOldHallRemovals(ctx, teamID, team.HallChatID, newID)
 				if casErr == nil && won {
 					hallChatID = newID
+					// Close the CAS method's roster read-to-write window:
+					// re-read the post-swap roster and top up deterministic
+					// old-hall rows (idempotent with the CAS baseline). Do this
+					// before PushToMembers' reconcile so new rows drain now.
+					if qErr := s.repository.QueueOldHallRemovalsForCurrentBots(ctx, teamID, team.HallChatID); qErr != nil {
+						slog.Warn("queue old-hall removals after hall rebuild", "teamId", teamID, "error", qErr)
+					}
 					if _, err := s.addExternalBotsToHall(ctx, teamID, newID, hallBotAppIDs); err != nil {
 						return err
 					}
 				} else {
-					// Concurrent loser: another pod rebuilt first.
+					// Concurrent loser or CAS storage error: another pod
+					// rebuilt first (or the swap failed). Disband this new chat
+					// to avoid an orphan hall; the next beat retries.
 					_ = s.feishu.DisbandChat(ctx, token, newID)
 				}
 				s.Invalidate(teamID)

@@ -52,8 +52,22 @@ type TeamRepository interface {
 	AddTeamGroupChat(context.Context, string, string) error
 	AddTeamGroupChatWithBotGuard(ctx context.Context, teamID, chatID string, appIDs []string) error
 	PrepareTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, appIDs []string) ([]TeamExternalBotAddition, error)
+	// PrepareHallTeamExternalBotAdditions is the hall-add variant that forces
+	// Scope=hall even if a concurrent hall swap makes the supplied id stale.
+	PrepareHallTeamExternalBotAdditions(ctx context.Context, teamID, hallChatID string, appIDs []string) ([]TeamExternalBotAddition, error)
 	ResolveTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, additions []TeamExternalBotAddition) error
 	CompareAndSetTeamHallChat(context.Context, string, string, string) (bool, error)
+	// CompareAndReplaceTeamHallChatWithOldHallRemovals swaps the hall identity
+	// and atomically queues unconditional removals on the OLD hall chat for the
+	// team's currently registered external bots. The member set is read at
+	// execution time (not from a pre-create snapshot), so a bot registered after
+	// the rebuild's CreateGroup but before the CAS is still covered. The hall
+	// predicate makes the swap a lost CAS when another pod moved the hall first.
+	CompareAndReplaceTeamHallChatWithOldHallRemovals(ctx context.Context, teamID, expected, replacement string) (bool, error)
+	// QueueOldHallRemovalsForCurrentBots idempotently enqueues deterministic
+	// old-hall removal rows for the team's current external bots after a hall
+	// swap, closing the roster read-to-write window in the CAS above.
+	QueueOldHallRemovalsForCurrentBots(ctx context.Context, teamID, oldHallChatID string) error
 	GetTeams(context.Context, []string) (map[string]TeamDoc, error)
 	ListTeamsForUser(context.Context, string) ([]TeamDoc, error)
 	GetTeam(context.Context, string) (TeamDoc, error)
@@ -70,6 +84,21 @@ type TeamRepository interface {
 	RemoveTeamExternalBotsBy(ctx context.Context, teamID, registeredBy string) error
 	RemoveTeamExternalBotsByWhileNonMember(ctx context.Context, teamID, registeredBy string) error
 	CompleteTeamExternalBotRemoval(ctx context.Context, teamID, removalID, appID, chatID string) error
+	// ConvertTeamExternalBotAdditionToRemoval atomically drops one addition
+	// intent and enqueues an unconditional removal for its chat. Unlike
+	// ResolveTeamExternalBotAdditions, the removal is not conditioned on the
+	// app's current roster state: an intent bound to a replaced/untracked chat
+	// represents an old-epoch membership that must be revoked regardless of a
+	// fresh registration. It is a no-op (nil) when the intent is already gone.
+	ConvertTeamExternalBotAdditionToRemoval(ctx context.Context, teamID string, addition TeamExternalBotAddition) error
+	// ResolveHallExternalBotAdditionIfCurrent settles one hall-bound addition
+	// only while the team's current hall is still addition.ChatID. It pulls the
+	// intent and, when the app is no longer active in the latest roster, queues
+	// an unconditional removal for the chat. The hallChatId predicate is the
+	// identity CAS: a hall replacement committed before this update makes it
+	// return matched=false with the intent still pending, so the caller can
+	// convert it instead of silently dropping an old-epoch obligation.
+	ResolveHallExternalBotAdditionIfCurrent(ctx context.Context, teamID string, addition TeamExternalBotAddition) (matched bool, err error)
 	MachineReportsBot(ctx context.Context, appID string) (bool, error)
 }
 
