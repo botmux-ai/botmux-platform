@@ -468,6 +468,83 @@ func (s *DocumentRepository) CompareAndSetTeamHallChat(ctx context.Context, team
 	}
 	return r.Matched > 0, nil
 }
+
+// CompareAndReplaceTeamHallChatWithOldHallRemovals atomically replaces the hall
+// identity and enqueues unconditional removals for the team's registered
+// external bots on the OLD hall chat. The roster snapshot is part of the CAS
+// filter: a registration/removal landing between the roster read and the write
+// changes externalBots' size, so the swap misses and is retried with the fresh
+// roster instead of committing a stale membership set. If the hall itself
+// moved (another pod won the rebuild), the call returns won=false and the
+// caller disbands its duplicate new hall. The old hall can still be alive when
+// the rebuild path treats it as gone (232001/232002 collapse to ChatGone); the
+// reconciler deletes an accessible old hall, acks a deleted one, or retains an
+// inaccessible row.
+func (s *DocumentRepository) CompareAndReplaceTeamHallChatWithOldHallRemovals(
+	ctx context.Context, teamID, expected, replacement string,
+) (bool, error) {
+	c, err := s.collection(ctx, collectionTeams)
+	if err != nil {
+		return false, err
+	}
+	var expectedValue any = expected
+	if expected == "" {
+		expectedValue = nil
+	}
+	for attempt := 0; attempt < externalHallCASAttempts; attempt++ {
+		team, err := s.GetTeam(ctx, teamID)
+		if err != nil {
+			return false, err
+		}
+		appIDs := make([]string, 0, len(team.ExternalBots))
+		for _, bot := range team.ExternalBots {
+			appIDs = append(appIDs, bot.AppID)
+		}
+		filter := Document{"_id": teamID, "hallChatId": expectedValue}
+		// Roster-identity snapshot condition. $size alone lets a same-length
+		// replacement [A]->[B] pass; adding one appId clause per snapshot slot
+		// (under $and) pins the exact app-id set, so any add/remove/replace in
+		// the read-to-write window misses and is retried with the fresh roster.
+		// App-id identity is sufficient for the removal obligation: a same-app
+		// re-registration targets the same eviction row.
+		if n := len(team.ExternalBots); n > 0 {
+			filter["externalBots"] = Document{"$size": n}
+			clauses := make([]Document, 0, n)
+			for _, bot := range team.ExternalBots {
+				clauses = append(clauses, Document{"externalBots.appId": bot.AppID})
+			}
+			filter["$and"] = clauses
+		} else {
+			filter["$or"] = []Document{
+				{"externalBots": Document{"$size": 0}},
+				{"externalBots": Document{"$exists": false}},
+			}
+		}
+		update := Document{"$set": Document{"hallChatId": replacement}}
+		if expected != "" && len(appIDs) > 0 {
+			// Deterministic ids so the post-win top-up collapses onto these rows.
+			removals := externalBotHallRemovalList(teamID, appIDs, expected)
+			update["$addToSet"] = Document{"externalBotRemovals": Document{"$each": externalBotRemovalDocuments(removals)}}
+		}
+		r, err := c.UpdateOne(ctx, filter, update, false)
+		if err != nil {
+			return false, normalizeDBError(err)
+		}
+		if r.Matched > 0 {
+			return true, nil
+		}
+		// Missed. If the hall moved, another writer linearized the swap; lose.
+		latest, gerr := s.GetTeam(ctx, teamID)
+		if gerr != nil {
+			return false, gerr
+		}
+		if latest.HallChatID != expected {
+			return false, nil
+		}
+		// Hall unchanged but the roster changed: retry with the fresh snapshot.
+	}
+	return false, nil
+}
 func (s *DocumentRepository) GetTeams(ctx context.Context, ids []string) (map[string]TeamDoc, error) {
 	out := make(map[string]TeamDoc, len(ids))
 	if len(ids) == 0 {

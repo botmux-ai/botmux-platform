@@ -215,6 +215,42 @@ func (c *Client) GetChatStatus(ctx context.Context, token, chatID string) ChatSt
 	return ChatError
 }
 
+// ChatExistence is the granular result of probing a chat the platform bot may
+// no longer track. Unlike GetChatStatus, it separates a definitively deleted
+// chat from one that is merely inaccessible to the bot.
+type ChatExistence int
+
+const (
+	// ChatUnknown: transient/network/rate-limit or any unclassified error.
+	ChatUnknown ChatExistence = iota
+	// ChatDeleted: Feishu answers 232009 (chat does not exist) for good.
+	ChatDeleted
+	// ChatAccessible: the chat exists and the platform bot can operate it.
+	ChatAccessible
+	// ChatInaccessible: the chat exists but the bot lacks permission (232001)
+	// or is not a member (232002); a revoked external bot may still be in it.
+	ChatInaccessible
+)
+
+// GetChatExistence distinguishes a terminal "chat deleted" answer (232009)
+// from "alive but the platform bot cannot access it" (232001/232002). Callers
+// settling an eviction must only treat ChatDeleted as safe to drop; the
+// inaccessible and unknown states keep the durable obligation for retry.
+func (c *Client) GetChatExistence(ctx context.Context, token, chatID string) ChatExistence {
+	e := c.lark(ctx, http.MethodGet, chatPath(chatID), token, nil)
+	if e.ok() {
+		return ChatAccessible
+	}
+	switch e.Code {
+	case 232009:
+		return ChatDeleted
+	case 232001, 232002:
+		return ChatInaccessible
+	default:
+		return ChatUnknown
+	}
+}
+
 // IsPlatformBotInChat asks Feishu whether the tenant token's own identity
 // (the platform bot) is in the chat. A non-nil error is the transient
 // "error" state: callers must fail closed and neither allow nor deny.

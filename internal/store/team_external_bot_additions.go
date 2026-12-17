@@ -9,6 +9,21 @@ import (
 // exact epochs the caller must resolve after the Feishu write. A revocation
 // racing the CAS makes the method return no intent for that appId instead.
 func (s *DocumentRepository) PrepareTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, appIDs []string) ([]TeamExternalBotAddition, error) {
+	return s.prepareTeamExternalBotAdditions(ctx, teamID, chatID, appIDs, "")
+}
+
+// PrepareHallTeamExternalBotAdditions records an addition intent for a hall
+// add and forces Scope=hall. The hall-add caller passes the hall id from its
+// own earlier read; a concurrent rebuild can swap HallChatID before this
+// method re-reads the team, in which case classifying the stale id against the
+// newer team would mislabel an old-hall intent as arbitrary. Forcing hall lets
+// the hall-identity settlement guard convert a stale intent to an unconditional
+// removal instead of trusting it as an explicit invite.
+func (s *DocumentRepository) PrepareHallTeamExternalBotAdditions(ctx context.Context, teamID, hallChatID string, appIDs []string) ([]TeamExternalBotAddition, error) {
+	return s.prepareTeamExternalBotAdditions(ctx, teamID, hallChatID, appIDs, ExternalBotAdditionScopeHall)
+}
+
+func (s *DocumentRepository) prepareTeamExternalBotAdditions(ctx context.Context, teamID, chatID string, appIDs []string, forceScope string) ([]TeamExternalBotAddition, error) {
 	c, err := s.collection(ctx, collectionTeams)
 	if err != nil {
 		return nil, err
@@ -27,12 +42,16 @@ func (s *DocumentRepository) PrepareTeamExternalBotAdditions(ctx context.Context
 		for _, bot := range active {
 			activeByApp[bot.AppID] = true
 		}
+		scope := forceScope
+		if scope == "" {
+			scope = classifyAdditionScope(team, chatID)
+		}
 		additions := make([]TeamExternalBotAddition, 0, len(appIDs))
 		seen := make(map[string]bool)
 		for _, appID := range appIDs {
 			if activeByApp[appID] && !seen[appID] {
 				seen[appID] = true
-				additions = append(additions, TeamExternalBotAddition{ID: randomDocumentID("xra_"), AppID: appID, ChatID: chatID})
+				additions = append(additions, TeamExternalBotAddition{ID: randomDocumentID("xra_"), AppID: appID, ChatID: chatID, Scope: scope})
 			}
 		}
 		if len(additions) == 0 {
@@ -92,7 +111,24 @@ func (s *DocumentRepository) ResolveTeamExternalBotAdditions(ctx context.Context
 }
 
 func externalBotAdditionDocument(addition TeamExternalBotAddition) Document {
-	return Document{"id": addition.ID, "appId": addition.AppID, "chatId": addition.ChatID}
+	doc := Document{"id": addition.ID, "appId": addition.AppID, "chatId": addition.ChatID}
+	if addition.Scope != "" {
+		doc["scope"] = addition.Scope
+	}
+	return doc
+}
+
+// classifyAdditionScope records the trust domain of chatID at creation time so
+// reconciliation can distinguish a replaced hall from an explicit invite to
+// an arbitrary existing group.
+func classifyAdditionScope(team TeamDoc, chatID string) string {
+	if chatID == team.HallChatID {
+		return ExternalBotAdditionScopeHall
+	}
+	if contains(team.GroupChatIDs, chatID) {
+		return ExternalBotAdditionScopeGroup
+	}
+	return ExternalBotAdditionScopeArbitrary
 }
 
 func externalBotAdditionDocuments(additions []TeamExternalBotAddition) []Document {

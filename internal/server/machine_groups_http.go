@@ -33,6 +33,10 @@ import (
 
 const machineGroupWriteInterval = 30 * time.Second
 
+// machineGroupCreateTimeout bounds the detached Feishu create call so a hung
+// upstream cannot leak a goroutine after the request is gone.
+const machineGroupCreateTimeout = 20 * time.Second
+
 var machineGroupMembersPath = regexp.MustCompile(`^/v1/machine/groups/([^/]+)/members$`)
 
 // MachineGroupThrottle is the per-machine write window (lastGroupCreateAt).
@@ -333,9 +337,15 @@ func (a *Apex) createMachineGroup(w http.ResponseWriter, r *http.Request) {
 	var result feishu.GroupResult
 	err := feishu.ErrFeishuNotConfigured
 	if a.Feishu != nil {
-		result, err = a.Feishu.CreateGroup(r.Context(), feishu.GroupCreateOptions{
+		// The Feishu group may be committed before the response is read. A
+		// client disconnect must not cancel the create and abandon the chatID:
+		// that ID is the only handle revocation enumerates this group by. Run the
+		// whole create against a detached, bounded context.
+		createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(r.Context()), machineGroupCreateTimeout)
+		result, err = a.Feishu.CreateGroup(createCtx, feishu.GroupCreateOptions{
 			Name: name, RequesterUnionID: principal.UnionID, MemberUnionIDs: memberUnionIDs, BotAppIDs: appIDs,
 		})
+		cancelCreate()
 	}
 	if err != nil {
 		writeJSONNoStore(w, http.StatusBadGateway, machineGroupFailure{OK: false, Error: groupCreateErrorText(err)})
@@ -347,11 +357,18 @@ func (a *Apex) createMachineGroup(w http.ResponseWriter, r *http.Request) {
 		// group was being created in one guarded store write; otherwise a late
 		// chatID could escape the revocation queue. Fail the request rather than
 		// silently claiming a fully recorded group when the authority is down.
-		if err := a.Repository.AddTeamGroupChatWithBotGuard(r.Context(), teamID, chatID, appIDs); err != nil {
+		// The write must survive the client disconnecting right after Feishu
+		// creation: the chatID is the only handle revocation enumerates this
+		// group by, so detach it from the request's cancellable context and
+		// bound it.
+		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		if err := a.Repository.AddTeamGroupChatWithBotGuard(persistCtx, teamID, chatID, appIDs); err != nil {
+			cancelPersist()
 			slog.Warn("machine group: mirror team group failed", "teamId", teamID, "chatId", chatID, "error", err)
 			writeJSONNoStore(w, http.StatusServiceUnavailable, machineGroupFailure{OK: false, Error: "store_unavailable"})
 			return
 		}
+		cancelPersist()
 		if a.TeamSync != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
