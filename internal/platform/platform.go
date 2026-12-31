@@ -79,6 +79,9 @@ func NewFromEnvironment(drivers Drivers) (*App, error) {
 	if value, _ := drivers.Lookup("BOTMUX_LISTEN_ADDR"); strings.TrimSpace(value) != "" {
 		cfg.ListenAddr = strings.TrimSpace(value)
 	}
+	if err := cfg.ValidateSubdomain(); err != nil {
+		return nil, fmt.Errorf("validate subdomain configuration: %w", err)
+	}
 	if err := cfg.ValidateProduction(); err != nil {
 		return nil, fmt.Errorf("validate production configuration: %w", err)
 	}
@@ -159,6 +162,7 @@ func newApp(cfg config.Config, drivers Drivers) (*App, error) {
 	tunnelServer.SelfPodAddress = cfg.SelfPodAddr
 	tunnelServer.RouteTTL = cfg.RouteTTL
 	tunnelServer.StaleAfter = cfg.StaleAfter
+	tunnelServer.SubdomainSeparator = cfg.MachineSubdomainSeparator
 
 	machineHandler := &httpserver.MachineHandler{
 		Config: cfg, Registry: registry, Dashboard: dashboard, Routes: routes,
