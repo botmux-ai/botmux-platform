@@ -117,6 +117,9 @@ type Server struct {
 	// RegisterTimeout closes a control socket with 4002 if no register
 	// arrives in time. Zero means defaultRegisterTimeout.
 	RegisterTimeout time.Duration
+	// SubdomainSeparator is advertised on registered replies when set to "-"
+	// so bound daemons generate matching flat sibling machine URLs.
+	SubdomainSeparator string
 
 	upgrader websocket.Upgrader
 }
@@ -436,7 +439,11 @@ func (s *Server) registerControl(claims *MachineClaims, control *ControlSocket, 
 		return false
 	}
 	registered.Store(true)
-	_ = control.Send(registeredMessage{Type: "registered", MachineID: claims.MachineID})
+	regMsg := registeredMessage{Type: "registered", MachineID: claims.MachineID}
+	if s.SubdomainSeparator == "-" {
+		regMsg.SubdomainSeparator = "-"
+	}
+	_ = control.Send(regMsg)
 	// Storm protection: only sub-window register/heartbeat floods are merged;
 	// the registry upsert and the registered reply above stay real time.
 	if !s.shouldRunFanout(claims.MachineID) {
