@@ -367,3 +367,86 @@ func TestLoadProductionFallsBackToIPv6HostIP(t *testing.T) {
 		t.Fatalf("IPv4 must win when both are injected: %q", cfg.SelfPodAddr)
 	}
 }
+
+func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
+	// Default separator is "." and preserves parent-zone cookie derivation.
+	defCfg := LoadWithLookup(mapLookup(map[string]string{
+		"PUBLIC_BASE_URL": "https://botmux.inner.vicoo.ai",
+	}))
+	if defCfg.MachineSubdomainSeparator != "." {
+		t.Fatalf("default separator = %q", defCfg.MachineSubdomainSeparator)
+	}
+	if defCfg.CookieDomain != ".botmux.inner.vicoo.ai" {
+		t.Fatalf("default cookie domain = %q", defCfg.CookieDomain)
+	}
+	if err := defCfg.ValidateSubdomain(); err != nil {
+		t.Fatalf("default separator rejected: %v", err)
+	}
+
+	// Flat "-" mode keeps platform session cookie host-only unless explicitly set.
+	flatCfg := LoadWithLookup(mapLookup(map[string]string{
+		"PUBLIC_BASE_URL":             "https://botmux.inner.vicoo.ai",
+		"MACHINE_SUBDOMAIN_SEPARATOR": "-",
+	}))
+	if flatCfg.MachineSubdomainSeparator != "-" {
+		t.Fatalf("flat separator = %q", flatCfg.MachineSubdomainSeparator)
+	}
+	if flatCfg.CookieDomain != "" {
+		t.Fatalf("flat separator must default to host-only cookie, got %q", flatCfg.CookieDomain)
+	}
+	if err := flatCfg.ValidateSubdomain(); err != nil {
+		t.Fatalf("valid flat subdomain config rejected: %v", err)
+	}
+
+	// Explicit COOKIE_DOMAIN still wins when provided.
+	explicitCookie := LoadWithLookup(mapLookup(map[string]string{
+		"PUBLIC_BASE_URL":             "https://botmux.inner.vicoo.ai",
+		"MACHINE_SUBDOMAIN_SEPARATOR": "-",
+		"COOKIE_DOMAIN":               "botmux.inner.vicoo.ai",
+	}))
+	if explicitCookie.CookieDomain != "botmux.inner.vicoo.ai" {
+		t.Fatalf("explicit cookie domain = %q", explicitCookie.CookieDomain)
+	}
+
+	invalidCases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "unsupported separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.inner.vicoo.ai", "MACHINE_SUBDOMAIN_SEPARATOR": "_"},
+			want: `must be "." or "-"`,
+		},
+		{
+			name: "apex domain rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "at least three DNS labels",
+		},
+		{
+			name: "localhost rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "http://localhost:8080", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "at least three DNS labels",
+		},
+		{
+			name: "ipv4 rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "http://192.168.1.10:8080", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "at least three DNS labels",
+		},
+		{
+			name: "label length overflow rejected",
+			env: map[string]string{
+				"PUBLIC_BASE_URL":             "https://" + strings.Repeat("a", 50) + ".inner.vicoo.ai",
+				"MACHINE_SUBDOMAIN_SEPARATOR": "-",
+			},
+			want: "63-character DNS label limit",
+		},
+	}
+	for _, tc := range invalidCases {
+		cfg := LoadWithLookup(mapLookup(tc.env))
+		err := cfg.ValidateSubdomain()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}

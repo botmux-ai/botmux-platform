@@ -63,6 +63,12 @@ type Config struct {
 	// TerminalSubdomainPrefix isolates device terminal origins from machine
 	// dashboard origins (t-<machineId> vs m-<machineId>).
 	TerminalSubdomainPrefix string
+	// MachineSubdomainSeparator joins the machine prefix+id to RootHost.
+	// "." (default) builds nested subdomains (m-<id>.<rootHost>); "-" builds
+	// flat sibling subdomains (m-<id>-<rootHost>) so deployments hosted on a
+	// subdomain (e.g. botmux.example.com) can reuse a single-level wildcard
+	// TLS certificate (*.example.com).
+	MachineSubdomainSeparator string
 
 	// Mobile/Desktop Relay JWTs use a dedicated secret. Empty disables the
 	// relay capability rather than falling back to SigningSecret.
@@ -252,6 +258,8 @@ func LoadWithDefaults(lookup func(string) (string, bool), defaults Defaults) Con
 		statuszNameDefault = fmt.Sprintf("botmux-platform-%d", os.Getpid())
 	}
 
+	subdomainSeparator := firstNonEmpty(nonEmpty("MACHINE_SUBDOMAIN_SEPARATOR"), ".")
+
 	return Config{
 		Production: production,
 
@@ -272,10 +280,11 @@ func LoadWithDefaults(lookup func(string) (string, bool), defaults Defaults) Con
 		BindCodeTTL:     secondsDuration(nonEmpty("BIND_CODE_TTL_SEC"), defaultBindCodeTTL),
 		StaleAfter:      staleAfter,
 
-		CookieSecure:            cookieSecure,
-		CookieDomain:            deriveCookieDomain(rootHost, nonEmpty("COOKIE_DOMAIN")),
-		MachineSubdomainPrefix:  firstNonEmpty(nonEmpty("MACHINE_SUBDOMAIN_PREFIX"), "m-"),
-		TerminalSubdomainPrefix: firstNonEmpty(nonEmpty("TERMINAL_SUBDOMAIN_PREFIX"), "t-"),
+		CookieSecure:              cookieSecure,
+		CookieDomain:              deriveCookieDomainForSeparator(rootHost, nonEmpty("COOKIE_DOMAIN"), subdomainSeparator),
+		MachineSubdomainPrefix:    firstNonEmpty(nonEmpty("MACHINE_SUBDOMAIN_PREFIX"), "m-"),
+		TerminalSubdomainPrefix:   firstNonEmpty(nonEmpty("TERMINAL_SUBDOMAIN_PREFIX"), "t-"),
+		MachineSubdomainSeparator: subdomainSeparator,
 
 		RelaySigningSecret: get("RELAY_SIGNING_SECRET"),
 		RelayTokenIssuer:   firstNonEmpty(nonEmpty("RELAY_TOKEN_ISSUER"), publicBaseURL),
@@ -317,6 +326,37 @@ func LoadWithDefaults(lookup func(string) (string, bool), defaults Defaults) Con
 	}
 }
 
+// ValidateSubdomain rejects invalid MACHINE_SUBDOMAIN_SEPARATOR settings in
+// both development and production so flat sibling subdomains never synthesize
+// cross-zone hostnames (e.g. m-<id>-example.com) or >63-byte DNS labels.
+func (c Config) ValidateSubdomain() error {
+	sep := c.MachineSubdomainSeparator
+	if sep == "" || sep == "." {
+		return nil
+	}
+	if sep != "-" {
+		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR must be "." or "-"`)
+	}
+	rootHost := strings.TrimSpace(c.RootHost)
+	if rootHost == "" && c.PublicBaseURL != "" {
+		rootHost = parseRootHost(c.PublicBaseURL)
+	}
+	if rootHost == "" || strings.EqualFold(rootHost, "localhost") || net.ParseIP(rootHost) != nil || strings.Count(rootHost, ".") < 2 {
+		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" requires PUBLIC_BASE_URL on a subdomain with at least three DNS labels (e.g. https://botmux.example.com)`)
+	}
+	firstLabel, _, _ := strings.Cut(rootHost, ".")
+	maxPrefix := len(firstNonEmpty(c.MachineSubdomainPrefix, "m-"))
+	if tLen := len(firstNonEmpty(c.TerminalSubdomainPrefix, "t-")); tLen > maxPrefix {
+		maxPrefix = tLen
+	}
+	// Default machine IDs are 16 hex chars (8 random bytes). Leave room for
+	// <prefix><16-hex>-<firstLabel> inside RFC 1035's 63-octet label limit.
+	if maxPrefix+16+1+len(firstLabel) > 63 {
+		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" exceeds the 63-character DNS label limit for the configured PUBLIC_BASE_URL subdomain`)
+	}
+	return nil
+}
+
 // ValidateProduction rejects configurations that would otherwise let a
 // healthy-looking pod mint incompatible credentials or advertise an invalid
 // cross-pod route. Development deliberately retains its local fallbacks.
@@ -326,6 +366,9 @@ func (c Config) ValidateProduction() error {
 	}
 
 	var errs []error
+	if err := c.ValidateSubdomain(); err != nil {
+		errs = append(errs, err)
+	}
 	if strings.TrimSpace(c.SigningSecret) == "" {
 		errs = append(errs, errors.New("SIGNING_SECRET is required in production"))
 	}
@@ -397,8 +440,18 @@ func parseRootHost(publicBaseURL string) string {
 }
 
 func deriveCookieDomain(rootHost, configured string) string {
+	return deriveCookieDomainForSeparator(rootHost, configured, ".")
+}
+
+func deriveCookieDomainForSeparator(rootHost, configured, separator string) string {
 	if configured != "" {
 		return configured
+	}
+	if separator == "-" {
+		// Flat sibling subdomains (m-<id>-<rootHost>) share only the parent
+		// zone, which may host unrelated services. Keep the platform session
+		// cookie host-only; machine origins mint their own cookies via /__open.
+		return ""
 	}
 	if rootHost == "localhost" || net.ParseIP(rootHost) != nil || !strings.Contains(rootHost, ".") {
 		return ""
