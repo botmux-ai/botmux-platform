@@ -118,6 +118,30 @@ func TestBindNeverReusesRetiredMachineID(t *testing.T) {
 	}
 }
 
+func TestBindAdvertisesFlatSubdomainSeparatorOnlyWhenConfigured(t *testing.T) {
+	t.Parallel()
+	repository := newMemoryRepository()
+	a := bindTestApex(t, repository)
+	rec := bindRequest(t, a, "owner", machineRouteTestID)
+	var defaultPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &defaultPayload); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("default bind = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, exists := defaultPayload["subdomainSeparator"]; exists {
+		t.Fatalf("default bind should omit subdomainSeparator, got %v", defaultPayload)
+	}
+
+	a.Config.MachineSubdomainSeparator = "-"
+	rec = bindRequest(t, a, "owner", machineRouteTestID)
+	var flatPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &flatPayload); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("flat bind = %d %s", rec.Code, rec.Body.String())
+	}
+	if flatPayload["subdomainSeparator"] != "-" {
+		t.Fatalf("flat bind subdomainSeparator = %v, want \"-\"", flatPayload["subdomainSeparator"])
+	}
+}
+
 type unavailableBindRepository struct{ store.Repository }
 
 func (unavailableBindRepository) BindMachineCAS(context.Context, string, string, string) (store.BindResult, error) {

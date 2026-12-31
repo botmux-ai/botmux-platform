@@ -404,6 +404,9 @@ func (a *Apex) bind(w http.ResponseWriter, r *http.Request) {
 	}
 	machineToken := auth.MintMachineToken(a.Config, auth.MachineIdentity{UnionID: payload.UnionID, OwnerName: payload.OwnerName, MachineID: machineID})
 	response := map[string]any{"machineId": machineID, "machineToken": machineToken, "tunnelUrl": tunnelControlURL(a.Config, machineToken)}
+	if a.Config.MachineSubdomainSeparator == "-" {
+		response["subdomainSeparator"] = "-"
+	}
 	if reassigned {
 		response["reassigned"] = true
 	}

@@ -563,14 +563,11 @@ func pinRequestTarget(u *url.URL, target string) {
 
 // machineSurfaceHost is new URL(machineBaseUrl(cfg, id, surface)).host.
 func machineSurfaceHost(cfg config.Config, machineID, surface string) string {
-	prefix := cfg.MachineSubdomainPrefix
+	s := proxy.SurfaceDashboard
 	if surface == "terminal" {
-		prefix = cfg.TerminalSubdomainPrefix
-		if prefix == "" {
-			prefix = "t-"
-		}
+		s = proxy.SurfaceTerminal
 	}
-	host := prefix + machineID + "." + cfg.RootHost
+	host := proxy.MachineHostname(cfg, machineID, s)
 	base, err := url.Parse(cfg.PublicBaseURL)
 	if err != nil {
 		return host

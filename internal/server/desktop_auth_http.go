@@ -390,15 +390,21 @@ func (a *Apex) desktopMachineBind(w http.ResponseWriter, r *http.Request) {
 	if reassigned {
 		slog.Info("desktop bind reassigned machine id", "requestedMachineId", requestedMachineID, "machineId", machineID, "unionId", access.UnionID)
 	}
+	subdomainSep := ""
+	if a.Config.MachineSubdomainSeparator == "-" {
+		subdomainSep = "-"
+	}
 	writeJSONNoStore(w, http.StatusOK, struct {
-		PlatformURL  string `json:"platformUrl"`
-		MachineID    string `json:"machineId"`
-		MachineToken string `json:"machineToken"`
-		Reassigned   bool   `json:"reassigned,omitempty"`
+		PlatformURL        string `json:"platformUrl"`
+		MachineID          string `json:"machineId"`
+		MachineToken       string `json:"machineToken"`
+		Reassigned         bool   `json:"reassigned,omitempty"`
+		SubdomainSeparator string `json:"subdomainSeparator,omitempty"`
 	}{
 		a.Config.PublicBaseURL, machineID,
 		auth.MintMachineTokenAt(a.Config, auth.MachineIdentity{UnionID: access.UnionID, OwnerName: access.Name, MachineID: machineID}, a.desktopNow()),
 		reassigned,
+		subdomainSep,
 	})
 }
 
