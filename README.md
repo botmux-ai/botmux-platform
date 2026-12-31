@@ -104,6 +104,7 @@ curl -fsSL <平台地址>/install.sh | BOTMUX_PLATFORM_URL=<平台地址> sh && 
 | `PORT0` / `MY_HOST_IP` / `MY_HOST_IPV6` | 配置 Redis 时，本 Pod 对其他 Pod 可达的端口与地址 | 生产配置 Redis 时必填 |
 | `COOKIE_DOMAIN` / `COOKIE_SECURE` | 会话 Cookie 属性 | 由 `PUBLIC_BASE_URL` 推导 |
 | `MACHINE_SUBDOMAIN_PREFIX` | 机器子域前缀 | `m-` |
+| `MACHINE_SUBDOMAIN_SEPARATOR` | 机器子域分隔符；`.` 生成 `m-<id>.<root>`，`-` 生成扁平同级子域 `m-<id>-<root>`（便于在子域部署时复用一级泛域名 TLS 证书，此时平台主会话 Cookie 默认为 host-only） | `.` |
 | `STALE_MS` | 多久无心跳判定离线 | 90000 |
 | `DASHBOARD_CONN_POOL` | 每机器 HTTP 隧道连接池 | `1` |
 | `DASHBOARD_DIRECT` | daemon 上报的私有网络地址探测成功时优先直连 dashboard | `1` |
