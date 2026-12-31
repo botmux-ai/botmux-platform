@@ -430,16 +430,16 @@ func TestMachineHostRoutingIsolatesDashboardAndTerminalOrigins(t *testing.T) {
 
 func TestMachineHostRoutingFlatSeparator(t *testing.T) {
 	cfg := config.Config{
-		PublicBaseURL:             "https://botmux.inner.vicoo.ai",
-		RootHost:                  "botmux.inner.vicoo.ai",
+		PublicBaseURL:             "https://botmux.internal.example.com",
+		RootHost:                  "botmux.internal.example.com",
 		MachineSubdomainPrefix:    "m-",
 		TerminalSubdomainPrefix:   "t-",
 		MachineSubdomainSeparator: "-",
 	}
 	for host, want := range map[string]MachineSubdomainRoute{
-		"m-feedfacefeedface-botmux.inner.vicoo.ai":      {MachineID: "feedfacefeedface", Surface: SurfaceDashboard},
-		"t-feedfacefeedface-botmux.inner.vicoo.ai":      {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
-		"T-FEEDFACEFEEDFACE-Botmux.Inner.Vicoo.Ai:443":  {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
+		"m-feedfacefeedface-botmux.internal.example.com":      {MachineID: "feedfacefeedface", Surface: SurfaceDashboard},
+		"t-feedfacefeedface-botmux.internal.example.com":      {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
+		"T-FEEDFACEFEEDFACE-Botmux.Internal.Example.Com:443":  {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
 	} {
 		if got, ok := MatchMachineSubdomainRoute(cfg, host); !ok || got != want {
 			t.Fatalf("%s => %+v %v", host, got, ok)
@@ -448,21 +448,21 @@ func TestMachineHostRoutingFlatSeparator(t *testing.T) {
 	// Nested "." hosts, hyphenated IDs, wrong hosts, and >63-char DNS labels must not match.
 	overlongID := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 hex -> label > 63
 	for _, host := range []string{
-		"m-feedfacefeedface.botmux.inner.vicoo.ai",
-		"t-feedfacefeedface.botmux.inner.vicoo.ai",
-		"m-feedface-extra-botmux.inner.vicoo.ai",
-		"m-" + overlongID + "-botmux.inner.vicoo.ai",
-		"botmux.inner.vicoo.ai",
+		"m-feedfacefeedface.botmux.internal.example.com",
+		"t-feedfacefeedface.botmux.internal.example.com",
+		"m-feedface-extra-botmux.internal.example.com",
+		"m-" + overlongID + "-botmux.internal.example.com",
+		"botmux.internal.example.com",
 		"",
 	} {
 		if got, ok := MatchMachineSubdomainRoute(cfg, host); ok {
 			t.Fatalf("%q matched %+v", host, got)
 		}
 	}
-	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceDashboard); got != "https://m-feedfacefeedface-botmux.inner.vicoo.ai" {
+	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceDashboard); got != "https://m-feedfacefeedface-botmux.internal.example.com" {
 		t.Fatalf("flat dashboard base = %q", got)
 	}
-	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceTerminal); got != "https://t-feedfacefeedface-botmux.inner.vicoo.ai" {
+	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceTerminal); got != "https://t-feedfacefeedface-botmux.internal.example.com" {
 		t.Fatalf("flat terminal base = %q", got)
 	}
 }
