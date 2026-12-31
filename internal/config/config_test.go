@@ -371,12 +371,12 @@ func TestLoadProductionFallsBackToIPv6HostIP(t *testing.T) {
 func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 	// Default separator is "." and preserves parent-zone cookie derivation.
 	defCfg := LoadWithLookup(mapLookup(map[string]string{
-		"PUBLIC_BASE_URL": "https://botmux.inner.vicoo.ai",
+		"PUBLIC_BASE_URL": "https://botmux.internal.example.com",
 	}))
 	if defCfg.MachineSubdomainSeparator != "." {
 		t.Fatalf("default separator = %q", defCfg.MachineSubdomainSeparator)
 	}
-	if defCfg.CookieDomain != ".botmux.inner.vicoo.ai" {
+	if defCfg.CookieDomain != ".botmux.internal.example.com" {
 		t.Fatalf("default cookie domain = %q", defCfg.CookieDomain)
 	}
 	if err := defCfg.ValidateSubdomain(); err != nil {
@@ -385,7 +385,7 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 
 	// Flat "-" mode keeps platform session cookie host-only unless explicitly set.
 	flatCfg := LoadWithLookup(mapLookup(map[string]string{
-		"PUBLIC_BASE_URL":             "https://botmux.inner.vicoo.ai",
+		"PUBLIC_BASE_URL":             "https://botmux.internal.example.com",
 		"MACHINE_SUBDOMAIN_SEPARATOR": "-",
 	}))
 	if flatCfg.MachineSubdomainSeparator != "-" {
@@ -400,11 +400,11 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 
 	// Explicit COOKIE_DOMAIN still wins when provided.
 	explicitCookie := LoadWithLookup(mapLookup(map[string]string{
-		"PUBLIC_BASE_URL":             "https://botmux.inner.vicoo.ai",
+		"PUBLIC_BASE_URL":             "https://botmux.internal.example.com",
 		"MACHINE_SUBDOMAIN_SEPARATOR": "-",
-		"COOKIE_DOMAIN":               "botmux.inner.vicoo.ai",
+		"COOKIE_DOMAIN":               "botmux.internal.example.com",
 	}))
-	if explicitCookie.CookieDomain != "botmux.inner.vicoo.ai" {
+	if explicitCookie.CookieDomain != "botmux.internal.example.com" {
 		t.Fatalf("explicit cookie domain = %q", explicitCookie.CookieDomain)
 	}
 
@@ -415,7 +415,7 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 	}{
 		{
 			name: "unsupported separator",
-			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.inner.vicoo.ai", "MACHINE_SUBDOMAIN_SEPARATOR": "_"},
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.internal.example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "_"},
 			want: `must be "." or "-"`,
 		},
 		{
@@ -436,7 +436,7 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 		{
 			name: "label length overflow rejected",
 			env: map[string]string{
-				"PUBLIC_BASE_URL":             "https://" + strings.Repeat("a", 50) + ".inner.vicoo.ai",
+				"PUBLIC_BASE_URL":             "https://" + strings.Repeat("a", 50) + ".internal.example.com",
 				"MACHINE_SUBDOMAIN_SEPARATOR": "-",
 			},
 			want: "63-character DNS label limit",
