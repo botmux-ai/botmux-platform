@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/botmux-ai/botmux-platform/internal/auth"
+	"github.com/botmux-ai/botmux-platform/internal/proxy"
 	"github.com/botmux-ai/botmux-platform/internal/store"
 	"github.com/botmux-ai/botmux-platform/internal/tunnel"
 )
@@ -139,6 +140,30 @@ func TestBindAdvertisesFlatSubdomainSeparatorOnlyWhenConfigured(t *testing.T) {
 	}
 	if flatPayload["subdomainSeparator"] != "-" {
 		t.Fatalf("flat bind subdomainSeparator = %v, want \"-\"", flatPayload["subdomainSeparator"])
+	}
+	for _, surface := range []proxy.MachineSurface{proxy.SurfaceDashboard, proxy.SurfaceTerminal} {
+		host := proxy.MachineHostname(a.Config, machineRouteTestID, surface)
+		if _, ok := proxy.MatchMachineSubdomainRoute(a.Config, host); !ok {
+			t.Fatalf("flat bind returned unroutable %s host %q", surface, host)
+		}
+	}
+
+	// Overlong machine IDs that would exceed RFC 1035's 63-octet first label
+	// must be rejected instead of succeeding with an unroutable flat hostname.
+	overlongID := strings.Repeat("a", 60)
+	rec = bindRequest(t, a, "owner", overlongID)
+	if rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_machine_id"}` {
+		t.Fatalf("overlong flat bind = %d %s, want 400 invalid_machine_id", rec.Code, rec.Body.String())
+	}
+	if _, err := repository.GetMachine(context.Background(), overlongID); err == nil {
+		t.Fatalf("overlong machine ID %q should not be persisted", overlongID)
+	}
+
+	// Asymmetric terminal prefix overflow must also be rejected.
+	a.Config.TerminalSubdomainPrefix = strings.Repeat("t", 40) + "-"
+	rec = bindRequest(t, a, "owner", strings.Repeat("b", 20))
+	if rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_machine_id"}` {
+		t.Fatalf("terminal-overflow flat bind = %d %s, want 400 invalid_machine_id", rec.Code, rec.Body.String())
 	}
 }
 
