@@ -73,6 +73,19 @@ func MatchMachineSubdomainRoute(cfg config.Config, hostHeader string) (MachineSu
 	return MachineSubdomainRoute{}, false
 }
 
+// MachineIDFitsSubdomain reports whether machineID produces routable dashboard
+// and terminal hostnames within RFC 1035's 63-octet first-label limit for the
+// configured subdomain separator.
+func MachineIDFitsSubdomain(cfg config.Config, machineID string) bool {
+	for _, surface := range []MachineSurface{SurfaceDashboard, SurfaceTerminal} {
+		host := MachineHostname(cfg, machineID, surface)
+		if firstLabel, _, _ := strings.Cut(host, "."); len(firstLabel) > 63 {
+			return false
+		}
+	}
+	return true
+}
+
 // MachineHostname returns the hostname (without scheme or port) for one
 // machine surface using the configured prefix and subdomain separator.
 func MachineHostname(cfg config.Config, machineID string, surface MachineSurface) string {
