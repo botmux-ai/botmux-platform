@@ -408,6 +408,38 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 		t.Fatalf("explicit cookie domain = %q", explicitCookie.CookieDomain)
 	}
 
+	validFlatCases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "three-label subdomain",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+		},
+		{
+			name: "deep subdomain",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.deep.example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+		},
+		{
+			name: "subdomain under multi-label public suffix",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://www.example.co.uk", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+		},
+		{
+			name: "subdomain under private suffix",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://app.foo.github.io", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+		},
+		{
+			name: "exact 63-octet boundary for 32-hex desktop ID",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://" + strings.Repeat("a", 28) + ".example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+		},
+	}
+	for _, tc := range validFlatCases {
+		cfg := LoadWithLookup(mapLookup(tc.env))
+		if err := cfg.ValidateSubdomain(); err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+	}
+
 	invalidCases := []struct {
 		name string
 		env  map[string]string
@@ -421,17 +453,54 @@ func TestMachineSubdomainSeparatorConfigAndValidation(t *testing.T) {
 		{
 			name: "apex domain rejected for flat separator",
 			env:  map[string]string{"PUBLIC_BASE_URL": "https://example.com", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
-			want: "at least three DNS labels",
+			want: "strict subdomain of a registrable domain",
+		},
+		{
+			name: "multi-label public suffix apex rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://example.co.uk", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "strict subdomain of a registrable domain",
+		},
+		{
+			name: "private suffix registrable domain rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://foo.github.io", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "strict subdomain of a registrable domain",
+		},
+		{
+			name: "bare public suffix rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://co.uk", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "strict subdomain of a registrable domain",
+		},
+		{
+			name: "trailing dot rejected for flat separator",
+			env:  map[string]string{"PUBLIC_BASE_URL": "https://botmux.example.com.", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
+			want: "strict subdomain of a registrable domain",
 		},
 		{
 			name: "localhost rejected for flat separator",
 			env:  map[string]string{"PUBLIC_BASE_URL": "http://localhost:8080", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
-			want: "at least three DNS labels",
+			want: "strict subdomain of a registrable domain",
 		},
 		{
 			name: "ipv4 rejected for flat separator",
 			env:  map[string]string{"PUBLIC_BASE_URL": "http://192.168.1.10:8080", "MACHINE_SUBDOMAIN_SEPARATOR": "-"},
-			want: "at least three DNS labels",
+			want: "strict subdomain of a registrable domain",
+		},
+		{
+			name: "32-hex desktop ID label length overflow rejected",
+			env: map[string]string{
+				"PUBLIC_BASE_URL":             "https://" + strings.Repeat("a", 29) + ".example.com",
+				"MACHINE_SUBDOMAIN_SEPARATOR": "-",
+			},
+			want: "63-character DNS label limit",
+		},
+		{
+			name: "long terminal prefix label length overflow rejected",
+			env: map[string]string{
+				"PUBLIC_BASE_URL":             "https://botmux.example.com",
+				"TERMINAL_SUBDOMAIN_PREFIX":   strings.Repeat("t", 25) + "-",
+				"MACHINE_SUBDOMAIN_SEPARATOR": "-",
+			},
+			want: "63-character DNS label limit",
 		},
 		{
 			name: "label length overflow rejected",
