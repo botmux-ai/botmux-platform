@@ -15,6 +15,7 @@ import (
 
 	"github.com/botmux-ai/botmux-platform/internal/auth"
 	"github.com/botmux-ai/botmux-platform/internal/feishu"
+	"github.com/botmux-ai/botmux-platform/internal/proxy"
 	"github.com/botmux-ai/botmux-platform/internal/store"
 )
 
@@ -332,6 +333,64 @@ func TestDesktopMachineBind(t *testing.T) {
 	h.a.Repository = store.NewDocumentRepository(store.UnavailableDatabaseProvider{})
 	expectStatus(t, h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": strings.Repeat("cd", 16)}, bearer(session.AccessToken)),
 		http.StatusServiceUnavailable, "store_unavailable")
+}
+
+func TestDesktopMachineBindFlatSubdomainLabelGuard(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.a.Config.MachineSubdomainSeparator = "-"
+	h.a.Config.PublicBaseURL = "https://botmux.example.com"
+	h.a.Config.RootHost = "botmux.example.com"
+	h.a.Config.MachineSubdomainPrefix = "m-"
+	h.a.Config.TerminalSubdomainPrefix = "t-"
+
+	session := auth.MintDesktopSession(h.a.Config, auth.DesktopSessionInput{UnionID: "u-flat-owner", Name: "Flat Owner", LocalProfileID: "local-flat"})
+	other := auth.MintDesktopSession(h.a.Config, auth.DesktopSessionInput{UnionID: "u-flat-other", Name: "Flat Other", LocalProfileID: "local-flat-other"})
+
+	// Normal 32-hex desktop ID fits on botmux.example.com and produces routable dashboard & terminal hosts.
+	id32 := strings.Repeat("ab", 16)
+	okResp := h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": id32}, bearer(session.AccessToken))
+	expectStatus(t, okResp, http.StatusOK, "")
+	if okResp.str("subdomainSeparator") != "-" {
+		t.Fatalf("subdomainSeparator = %q, want \"-\"", okResp.str("subdomainSeparator"))
+	}
+	for _, surface := range []proxy.MachineSurface{proxy.SurfaceDashboard, proxy.SurfaceTerminal} {
+		host := proxy.MachineHostname(h.a.Config, okResp.str("machineId"), surface)
+		if _, ok := proxy.MatchMachineSubdomainRoute(h.a.Config, host); !ok {
+			t.Fatalf("flat desktop bind returned unroutable %s host %q", surface, host)
+		}
+	}
+
+	// Overlong 60-hex ID exceeds 63-octet flat label on botmux.example.com and must fail closed.
+	overlong := strings.Repeat("cd", 30)
+	expectStatus(t, h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": overlong}, bearer(session.AccessToken)),
+		http.StatusBadRequest, "invalid_machine_id")
+	if _, err := h.repo.GetMachine(context.Background(), overlong); err == nil {
+		t.Fatalf("overlong machine ID %q should not be persisted", overlong)
+	}
+
+	// 29-char first root label + 32-hex ID = 64 octets: must be rejected rather than returning 200 with unreachable host.
+	h.a.Config.RootHost = strings.Repeat("a", 29) + ".example.com"
+	h.a.Config.PublicBaseURL = "https://" + h.a.Config.RootHost
+	expectStatus(t, h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": strings.Repeat("0", 32)}, bearer(session.AccessToken)),
+		http.StatusBadRequest, "invalid_machine_id")
+
+	// When a 16-hex ID fits on a 29-char root label and triggers conflict reassignment,
+	// reassign falls back from 32-hex to a routable 16-hex ID rather than returning an unroutable 32-hex ID.
+	id16 := strings.Repeat("ef", 8)
+	expectStatus(t, h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": id16}, bearer(session.AccessToken)),
+		http.StatusOK, "")
+	reassigned := h.call(http.MethodPost, "/v1/desktop/auth/machine-bind", map[string]any{"machineId": id16}, bearer(other.AccessToken))
+	expectStatus(t, reassigned, http.StatusOK, "")
+	newID := reassigned.str("machineId")
+	if newID == id16 || len(newID) != 16 {
+		t.Fatalf("reassigned flat desktop ID = %q (len %d), want fresh 16-hex ID", newID, len(newID))
+	}
+	for _, surface := range []proxy.MachineSurface{proxy.SurfaceDashboard, proxy.SurfaceTerminal} {
+		host := proxy.MachineHostname(h.a.Config, newID, surface)
+		if _, ok := proxy.MatchMachineSubdomainRoute(h.a.Config, host); !ok {
+			t.Fatalf("reassigned flat desktop bind returned unroutable %s host %q", surface, host)
+		}
+	}
 }
 
 func TestDesktopProfileOnlyPersonalOrgAndIsolatedFamily(t *testing.T) {
