@@ -376,6 +376,10 @@ func (a *Apex) bind(w http.ResponseWriter, r *http.Request) {
 	if !machineIDPattern.MatchString(machineID) {
 		machineID = randomID(8)
 	}
+	if a.Config.MachineSubdomainSeparator == "-" && !proxy.MachineIDFitsSubdomain(a.Config, machineID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_machine_id"})
+		return
+	}
 	// Ownership CAS before minting: a RETIRED tombstone id is never reused
 	// and an ACTIVE machine owned by someone else is never overwritten. In
 	// both cases the binder gets a fresh random id instead (the CLI adopts the
@@ -388,6 +392,10 @@ func (a *Apex) bind(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (result == store.BindRetired || result == store.BindConflictOwner) {
 		reassigned = result == store.BindConflictOwner
 		machineID = randomID(8)
+		if a.Config.MachineSubdomainSeparator == "-" && !proxy.MachineIDFitsSubdomain(a.Config, machineID) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_machine_id"})
+			return
+		}
 		result, err = a.Repository.BindMachineCAS(r.Context(), machineID, payload.UnionID, payload.OwnerName)
 	}
 	if err == nil && result == store.BindConflictOwner {
