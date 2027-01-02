@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -328,7 +330,8 @@ func LoadWithDefaults(lookup func(string) (string, bool), defaults Defaults) Con
 
 // ValidateSubdomain rejects invalid MACHINE_SUBDOMAIN_SEPARATOR settings in
 // both development and production so flat sibling subdomains never synthesize
-// cross-zone hostnames (e.g. m-<id>-example.com) or >63-byte DNS labels.
+// cross-zone hostnames (e.g. m-<id>-example.com, m-<id>-example.co.uk, or
+// m-<id>-foo.github.io) or >63-byte DNS labels.
 func (c Config) ValidateSubdomain() error {
 	sep := c.MachineSubdomainSeparator
 	if sep == "" || sep == "." {
@@ -337,21 +340,35 @@ func (c Config) ValidateSubdomain() error {
 	if sep != "-" {
 		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR must be "." or "-"`)
 	}
-	rootHost := strings.TrimSpace(c.RootHost)
+	rootHost := strings.ToLower(strings.TrimSpace(c.RootHost))
 	if rootHost == "" && c.PublicBaseURL != "" {
-		rootHost = parseRootHost(c.PublicBaseURL)
+		rootHost = strings.ToLower(parseRootHost(c.PublicBaseURL))
 	}
-	if rootHost == "" || strings.EqualFold(rootHost, "localhost") || net.ParseIP(rootHost) != nil || strings.Count(rootHost, ".") < 2 {
-		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" requires PUBLIC_BASE_URL on a subdomain with at least three DNS labels (e.g. https://botmux.example.com)`)
+	if rootHost == "" || strings.EqualFold(rootHost, "localhost") || net.ParseIP(rootHost) != nil || strings.HasSuffix(rootHost, ".") || strings.Count(rootHost, ".") < 2 {
+		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" requires PUBLIC_BASE_URL on a strict subdomain of a registrable domain (e.g. https://botmux.example.com)`)
+	}
+	dashPrefix := strings.ToLower(firstNonEmpty(c.MachineSubdomainPrefix, "m-"))
+	termPrefix := strings.ToLower(firstNonEmpty(c.TerminalSubdomainPrefix, "t-"))
+	rootETLD1, err := publicsuffix.EffectiveTLDPlusOne(rootHost)
+	if err != nil || rootHost == rootETLD1 || !strings.HasSuffix(rootHost, "."+rootETLD1) {
+		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" requires PUBLIC_BASE_URL on a strict subdomain of a registrable domain (e.g. https://botmux.example.com)`)
+	}
+	const sampleID = "feedfacefeedface"
+	for _, prefix := range []string{dashPrefix, termPrefix} {
+		flatETLD1, err := publicsuffix.EffectiveTLDPlusOne(prefix + sampleID + "-" + rootHost)
+		if err != nil || flatETLD1 != rootETLD1 {
+			return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" requires PUBLIC_BASE_URL on a strict subdomain of a registrable domain (e.g. https://botmux.example.com)`)
+		}
 	}
 	firstLabel, _, _ := strings.Cut(rootHost, ".")
-	maxPrefix := len(firstNonEmpty(c.MachineSubdomainPrefix, "m-"))
-	if tLen := len(firstNonEmpty(c.TerminalSubdomainPrefix, "t-")); tLen > maxPrefix {
-		maxPrefix = tLen
+	maxPrefix := len(dashPrefix)
+	if len(termPrefix) > maxPrefix {
+		maxPrefix = len(termPrefix)
 	}
-	// Default machine IDs are 16 hex chars (8 random bytes). Leave room for
-	// <prefix><16-hex>-<firstLabel> inside RFC 1035's 63-octet label limit.
-	if maxPrefix+16+1+len(firstLabel) > 63 {
+	// Server-generated machine IDs are 16 hex chars (/api/bind) and 32 hex
+	// chars (desktop machine-bind). Leave room for <prefix><32-hex>-<firstLabel>
+	// inside RFC 1035's 63-octet label limit.
+	if maxPrefix+32+1+len(firstLabel) > 63 {
 		return errors.New(`MACHINE_SUBDOMAIN_SEPARATOR="-" exceeds the 63-character DNS label limit for the configured PUBLIC_BASE_URL subdomain`)
 	}
 	return nil
