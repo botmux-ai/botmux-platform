@@ -80,7 +80,7 @@ curl -fsSL <平台地址>/install.sh | BOTMUX_PLATFORM_URL=<平台地址> sh && 
 
 - MongoDB；多副本时再加 Redis。
 - 一个飞书自建应用，重定向 URL 配置为 `<PUBLIC_BASE_URL>/auth/callback`。
-- 根域与 `*.<root-host>` 通配子域的 DNS 和 TLS 证书（机器子域反代所必需）。
+- 根域与机器子域的 DNS 和 TLS 证书（机器子域反代所必需）：默认 `MACHINE_SUBDOMAIN_SEPARATOR=.` 模式需要 `*.<root-host>`；扁平 `MACHINE_SUBDOMAIN_SEPARATOR=-` 模式要求 `PUBLIC_BASE_URL` 部署在可注册域的严格子域上，需要其父 zone 的一级泛域名（如平台位于 `botmux.example.com` 时需覆盖 `*.example.com`）。
 - 入口网关透传 WebSocket，并调大空闲超时（控制隧道是长连接；daemon 侧有心跳和断线重连）。
 
 `npm run build` 产出 `dist/bin/botmux-platform`（静态二进制）、`dist/web/` 和 `dist/install.sh`。以 `NODE_ENV=production` 启动，并用 `WEB_DIR` / `BOTMUX_INSTALLER_FILE` 指向前端与安装脚本产物。进程在 listener 可服务后写 statusz `ready`，SIGTERM 时先转为非 ready 再排空长连接。
