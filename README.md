@@ -80,7 +80,7 @@ curl -fsSL <平台地址>/install.sh | BOTMUX_PLATFORM_URL=<平台地址> sh && 
 
 - MongoDB；多副本时再加 Redis。
 - 一个飞书自建应用，重定向 URL 配置为 `<PUBLIC_BASE_URL>/auth/callback`。
-- 根域与 `*.<root-host>` 通配子域的 DNS 和 TLS 证书（机器子域反代所必需）。
+- 根域与机器子域的 DNS 和 TLS 证书（机器子域反代所必需）：默认 `MACHINE_SUBDOMAIN_SEPARATOR=.` 模式需要 `*.<root-host>`；扁平 `MACHINE_SUBDOMAIN_SEPARATOR=-` 模式要求 `PUBLIC_BASE_URL` 部署在可注册域的严格子域上，需要其父 zone 的一级泛域名（如平台位于 `botmux.example.com` 时需覆盖 `*.example.com`）。
 - 入口网关透传 WebSocket，并调大空闲超时（控制隧道是长连接；daemon 侧有心跳和断线重连）。
 
 `npm run build` 产出 `dist/bin/botmux-platform`（静态二进制）、`dist/web/` 和 `dist/install.sh`。以 `NODE_ENV=production` 启动，并用 `WEB_DIR` / `BOTMUX_INSTALLER_FILE` 指向前端与安装脚本产物。进程在 listener 可服务后写 statusz `ready`，SIGTERM 时先转为非 ready 再排空长连接。
@@ -104,6 +104,7 @@ curl -fsSL <平台地址>/install.sh | BOTMUX_PLATFORM_URL=<平台地址> sh && 
 | `PORT0` / `MY_HOST_IP` / `MY_HOST_IPV6` | 配置 Redis 时，本 Pod 对其他 Pod 可达的端口与地址 | 生产配置 Redis 时必填 |
 | `COOKIE_DOMAIN` / `COOKIE_SECURE` | 会话 Cookie 属性 | 由 `PUBLIC_BASE_URL` 推导 |
 | `MACHINE_SUBDOMAIN_PREFIX` | 机器子域前缀 | `m-` |
+| `MACHINE_SUBDOMAIN_SEPARATOR` | 机器子域分隔符；`.` 生成 `m-<id>.<root>`，`-` 生成扁平同级子域 `m-<id>-<root>`（便于在子域部署时复用一级泛域名 TLS 证书，此时平台主会话 Cookie 默认为 host-only） | `.` |
 | `STALE_MS` | 多久无心跳判定离线 | 90000 |
 | `DASHBOARD_CONN_POOL` | 每机器 HTTP 隧道连接池 | `1` |
 | `DASHBOARD_DIRECT` | daemon 上报的私有网络地址探测成功时优先直连 dashboard | `1` |

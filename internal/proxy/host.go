@@ -33,8 +33,18 @@ func terminalPrefix(cfg config.Config) string {
 	return "t-"
 }
 
+func subdomainSeparator(cfg config.Config) string {
+	if cfg.MachineSubdomainSeparator == "-" {
+		return "-"
+	}
+	return "."
+}
+
 func matchPrefixedMachineID(host, prefix, suffix string) (string, bool) {
 	if !strings.HasPrefix(host, prefix) || !strings.HasSuffix(host, suffix) || len(host) < len(prefix)+len(suffix) {
+		return "", false
+	}
+	if firstLabel, _, _ := strings.Cut(host, "."); len(firstLabel) > 63 {
 		return "", false
 	}
 	id := host[len(prefix) : len(host)-len(suffix)]
@@ -53,7 +63,7 @@ func MatchMachineSubdomainRoute(cfg config.Config, hostHeader string) (MachineSu
 		return MachineSubdomainRoute{}, false
 	}
 	host := strings.ToLower(strings.SplitN(hostHeader, ":", 2)[0])
-	suffix := "." + strings.ToLower(cfg.RootHost)
+	suffix := subdomainSeparator(cfg) + strings.ToLower(cfg.RootHost)
 	if id, ok := matchPrefixedMachineID(host, cfg.MachineSubdomainPrefix, suffix); ok {
 		return MachineSubdomainRoute{MachineID: id, Surface: SurfaceDashboard}, true
 	}
@@ -63,15 +73,34 @@ func MatchMachineSubdomainRoute(cfg config.Config, hostHeader string) (MachineSu
 	return MachineSubdomainRoute{}, false
 }
 
-// MachineBaseURL returns the public origin of one machine surface, keeping the
-// scheme and port of PublicBaseURL (URL.origin in Node: no path, no trailing
-// slash, default ports elided).
-func MachineBaseURL(cfg config.Config, machineID string, surface MachineSurface) string {
+// MachineIDFitsSubdomain reports whether machineID produces routable dashboard
+// and terminal hostnames within RFC 1035's 63-octet first-label limit for the
+// configured subdomain separator.
+func MachineIDFitsSubdomain(cfg config.Config, machineID string) bool {
+	for _, surface := range []MachineSurface{SurfaceDashboard, SurfaceTerminal} {
+		host := MachineHostname(cfg, machineID, surface)
+		if firstLabel, _, _ := strings.Cut(host, "."); len(firstLabel) > 63 {
+			return false
+		}
+	}
+	return true
+}
+
+// MachineHostname returns the hostname (without scheme or port) for one
+// machine surface using the configured prefix and subdomain separator.
+func MachineHostname(cfg config.Config, machineID string, surface MachineSurface) string {
 	prefix := cfg.MachineSubdomainPrefix
 	if surface == SurfaceTerminal {
 		prefix = terminalPrefix(cfg)
 	}
-	hostname := prefix + machineID + "." + cfg.RootHost
+	return prefix + machineID + subdomainSeparator(cfg) + cfg.RootHost
+}
+
+// MachineBaseURL returns the public origin of one machine surface, keeping the
+// scheme and port of PublicBaseURL (URL.origin in Node: no path, no trailing
+// slash, default ports elided).
+func MachineBaseURL(cfg config.Config, machineID string, surface MachineSurface) string {
+	hostname := MachineHostname(cfg, machineID, surface)
 	base, err := url.Parse(cfg.PublicBaseURL)
 	if err != nil || base.Scheme == "" {
 		return cfg.PublicBaseURL

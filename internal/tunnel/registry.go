@@ -725,8 +725,9 @@ func marshalCompat(message any) ([]byte, error) {
 
 // Platform → daemon control messages with the key order of the Node literals.
 type registeredMessage struct {
-	Type      string `json:"type"`
-	MachineID string `json:"machineId"`
+	Type               string `json:"type"`
+	MachineID          string `json:"machineId"`
+	SubdomainSeparator string `json:"subdomainSeparator,omitempty"`
 }
 
 type openStreamMessage struct {

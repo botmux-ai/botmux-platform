@@ -17,6 +17,7 @@ import (
 
 	"github.com/botmux-ai/botmux-platform/internal/auth"
 	"github.com/botmux-ai/botmux-platform/internal/feishu"
+	"github.com/botmux-ai/botmux-platform/internal/proxy"
 	"github.com/botmux-ai/botmux-platform/internal/store"
 )
 
@@ -360,7 +361,7 @@ func (a *Apex) desktopMachineBind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	machineID := readDeviceBody(r).str("machineId")
-	if !desktopMachineIDPattern.MatchString(machineID) {
+	if !desktopMachineIDPattern.MatchString(machineID) || (a.Config.MachineSubdomainSeparator == "-" && !proxy.MachineIDFitsSubdomain(a.Config, machineID)) {
 		writeJSONNoStore(w, http.StatusBadRequest, map[string]any{"error": "invalid_machine_id"})
 		return
 	}
@@ -377,6 +378,13 @@ func (a *Apex) desktopMachineBind(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (result == store.BindRetired || result == store.BindConflictOwner) {
 		reassigned = result == store.BindConflictOwner
 		machineID = randomID(16)
+		if a.Config.MachineSubdomainSeparator == "-" && !proxy.MachineIDFitsSubdomain(a.Config, machineID) {
+			machineID = randomID(8)
+			if !proxy.MachineIDFitsSubdomain(a.Config, machineID) {
+				writeJSONNoStore(w, http.StatusBadRequest, map[string]any{"error": "invalid_machine_id"})
+				return
+			}
+		}
 		result, err = a.Repository.BindMachineCAS(r.Context(), machineID, access.UnionID, access.Name)
 	}
 	if err == nil && result == store.BindConflictOwner {
@@ -390,15 +398,21 @@ func (a *Apex) desktopMachineBind(w http.ResponseWriter, r *http.Request) {
 	if reassigned {
 		slog.Info("desktop bind reassigned machine id", "requestedMachineId", requestedMachineID, "machineId", machineID, "unionId", access.UnionID)
 	}
+	subdomainSep := ""
+	if a.Config.MachineSubdomainSeparator == "-" {
+		subdomainSep = "-"
+	}
 	writeJSONNoStore(w, http.StatusOK, struct {
-		PlatformURL  string `json:"platformUrl"`
-		MachineID    string `json:"machineId"`
-		MachineToken string `json:"machineToken"`
-		Reassigned   bool   `json:"reassigned,omitempty"`
+		PlatformURL        string `json:"platformUrl"`
+		MachineID          string `json:"machineId"`
+		MachineToken       string `json:"machineToken"`
+		Reassigned         bool   `json:"reassigned,omitempty"`
+		SubdomainSeparator string `json:"subdomainSeparator,omitempty"`
 	}{
 		a.Config.PublicBaseURL, machineID,
 		auth.MintMachineTokenAt(a.Config, auth.MachineIdentity{UnionID: access.UnionID, OwnerName: access.Name, MachineID: machineID}, a.desktopNow()),
 		reassigned,
+		subdomainSep,
 	})
 }
 

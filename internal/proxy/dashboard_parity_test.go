@@ -427,3 +427,53 @@ func TestMachineHostRoutingIsolatesDashboardAndTerminalOrigins(t *testing.T) {
 		t.Fatalf("default port/prefix base = %q", got)
 	}
 }
+
+func TestMachineHostRoutingFlatSeparator(t *testing.T) {
+	cfg := config.Config{
+		PublicBaseURL:             "https://botmux.internal.example.com",
+		RootHost:                  "botmux.internal.example.com",
+		MachineSubdomainPrefix:    "m-",
+		TerminalSubdomainPrefix:   "t-",
+		MachineSubdomainSeparator: "-",
+	}
+	for host, want := range map[string]MachineSubdomainRoute{
+		"m-feedfacefeedface-botmux.internal.example.com":     {MachineID: "feedfacefeedface", Surface: SurfaceDashboard},
+		"t-feedfacefeedface-botmux.internal.example.com":     {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
+		"T-FEEDFACEFEEDFACE-Botmux.Internal.Example.Com:443": {MachineID: "feedfacefeedface", Surface: SurfaceTerminal},
+	} {
+		if got, ok := MatchMachineSubdomainRoute(cfg, host); !ok || got != want {
+			t.Fatalf("%s => %+v %v", host, got, ok)
+		}
+	}
+	// Nested "." hosts, hyphenated IDs, wrong hosts, and >63-char DNS labels must not match.
+	overlongID := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 hex -> label > 63
+	for _, host := range []string{
+		"m-feedfacefeedface.botmux.internal.example.com",
+		"t-feedfacefeedface.botmux.internal.example.com",
+		"m-feedface-extra-botmux.internal.example.com",
+		"m-" + overlongID + "-botmux.internal.example.com",
+		"botmux.internal.example.com",
+		"",
+	} {
+		if got, ok := MatchMachineSubdomainRoute(cfg, host); ok {
+			t.Fatalf("%q matched %+v", host, got)
+		}
+	}
+	if !MachineIDFitsSubdomain(cfg, strings.Repeat("a", 54)) { // 2 + 54 + 1 + 6 = 63
+		t.Fatal("exact 63-octet flat label should fit")
+	}
+	if MachineIDFitsSubdomain(cfg, strings.Repeat("a", 55)) { // 2 + 55 + 1 + 6 = 64
+		t.Fatal("64-octet flat label must not fit")
+	}
+	longTermCfg := cfg
+	longTermCfg.TerminalSubdomainPrefix = "terminal-prefix-"
+	if MachineIDFitsSubdomain(longTermCfg, strings.Repeat("a", 41)) { // 16 + 41 + 1 + 6 = 64
+		t.Fatal("64-octet terminal flat label must not fit")
+	}
+	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceDashboard); got != "https://m-feedfacefeedface-botmux.internal.example.com" {
+		t.Fatalf("flat dashboard base = %q", got)
+	}
+	if got := MachineBaseURL(cfg, "feedfacefeedface", SurfaceTerminal); got != "https://t-feedfacefeedface-botmux.internal.example.com" {
+		t.Fatalf("flat terminal base = %q", got)
+	}
+}
